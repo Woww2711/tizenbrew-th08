@@ -1,6 +1,6 @@
 'use strict';
 // Keyboard, TV remote and gamepad → the virtual keys (VK) th08-web reads through
-// Module._th08_web_set_key_state(vk, 0/1) (spec §3.5). Every source is held separately
+// Module._th08_web_set_key_state(vk, 0/1). Every source is held separately
 // (each keyboard key by its event.code, each pad button / stick direction) and OR-ed per
 // VK; setKey is called only when the merged state of a VK changes, never to repeat.
 // The pad sends nothing while locked: at the start, after blur / hidden / disconnect and

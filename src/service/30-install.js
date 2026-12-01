@@ -1,4 +1,4 @@
-// Installing the launcher build with staged activation (spec §3.2):
+// Installing the launcher build with staged activation, so a cut never leaves a half build:
 //   <DATA>/th08/build/       active build: th08-web.js, th08-web.wasm, the launcher files and
 //                            .complete (the VERSION that installed it, written last)
 //   <DATA>/th08/staging/     a new build is assembled in staging/build; removed when done,

@@ -1,4 +1,4 @@
-// Opening the file:// spike page. Chromium does not let the module page
+// Opening the file:// launcher page. Chromium does not let the module page
 // (http://127.0.0.1:8081/...) navigate to file:// ("Not allowed to load local resource"),
 // but DevTools' Page.navigate may: TizenBrew 2.0.x runs its pages with DevTools open on a
 // port of the TV. The ports in LISTEN state are read from /proc/net/tcp*.

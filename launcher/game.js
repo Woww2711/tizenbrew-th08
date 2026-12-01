@@ -1,5 +1,5 @@
 'use strict';
-// The TH08 launcher (spec §3.4), at <DATA>/th08/build/launcher.html (file://). Based on
+// The TH08 launcher, at <DATA>/th08/build/launcher.html (file://). Based on
 // upstream th08-web.html v0.1.0: th08.dat is read whole into the runtime's heap, thbgm.dat is
 // range-read on demand, both through the module service (RemoteFile). Saves: launcher/saves.js.
 // No crossOriginIsolated gate: the TV gives file:// pages SharedArrayBuffer without it.
@@ -369,9 +369,10 @@ var Module = typeof document === 'undefined' ? null : (function () {
     if (a) { a.calls = 0; a.late = 0; a.maxGapMs = 0; }
   }
 
-  // The launcher menu (hold Select 2 s, or F2): numbers on screen, and the service test of
-  // spec §6 ("service dies while music plays"), which has its own confirmation. Opening and
-  // closing it lets go of every key; the pad then waits for neutral.
+  // The launcher menu (hold Select 2 s, or F2): numbers on screen, and a service test
+  // (stop the service while music plays: the next music read must show the banner), which
+  // has its own confirmation. Opening and closing it lets go of every key; the pad then
+  // waits for neutral.
   var MENU_ITEMS = ['stats', 'service', 'close'];
   function drawMenu() {
     var d = $('dialog');

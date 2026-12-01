@@ -4,7 +4,8 @@
 // /game/{th08.cfg,score.dat,score.txt} as links into /save. Unlike upstream there is no
 // autoPersist (it can push a half-loaded tree to IndexedDB): the game only starts once the
 // mounts are filled from IndexedDB, and track() writes them back explicitly, one flush at a
-// time, from a copy taken while no save file is open (see the M1b runtime study).
+// time, from a copy taken while no save file is open (one open mid-write would be stored
+// half-written).
 var TH08Saves = (function () {
   var FILES = ['th08.cfg', 'score.dat', 'score.txt'];
   var DIRS = ['replay', 'backup', 'snapshot'];

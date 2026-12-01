@@ -1,4 +1,4 @@
-// POST /setup {ip, port, token}: copies the game data once from the PC (spec §3.2).
+// POST /setup {ip, port, token}: copies the game data once from the PC.
 // GET /manifest.json → free-space check → each file streamed into staging/retail/<name>.part,
 // SHA-256 hashed on the way, fsync'ed, checked against the manifest and renamed to <name>
 // (a failed file is fetched again whole, SETUP_TRIES times in all) → .complete →

@@ -1,4 +1,4 @@
-// Talking to pc/serve-th08-data.ps1 (spec §3.1) for POST /setup (37-setup.js): the manifest,
+// Talking to pc/serve-th08-data.ps1 for POST /setup (37-setup.js): the manifest,
 // and one file streamed to disk while it is hashed. Every request is bounded and can be
 // aborted from outside (job.abort) when the service stops.
 

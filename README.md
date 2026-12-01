@@ -16,11 +16,12 @@ no game data and never will.
 **PC (Windows, once):** put `th08.dat` and `thbgm.dat` in one folder (default `E:\th08-tv`),
 then in PowerShell:
 
-    powershell -ExecutionPolicy Bypass -File pc\serve-th08-data.ps1 -DataDir E:\th08-tv -Address 192.168.1.10
+    powershell -ExecutionPolicy Bypass -File pc\serve-th08-data.ps1 -DataDir E:\th08-tv -Address <PC's LAN IP>
 
-`-Address` is the PC's LAN IP; `-Port` defaults to 8765. The script hashes both files, then
-prints the IP, port and an 8-digit token, and serves only `GET /manifest.json`, `/th08.dat`
-and `/thbgm.dat` with `?t=<token>`. Windows Firewall must let the TV in (see below). Stop it
+`-Address` is the PC's LAN IP, for example `-Address 192.168.1.10` (`ipconfig` shows it);
+`-Port` defaults to 8765. The script hashes both files, then prints the IP, port and an
+8-digit token, and serves only `GET /manifest.json`, `/th08.dat` and `/thbgm.dat` with
+`?t=<token>`. Windows Firewall must let the TV in (see below). Stop it
 with Ctrl+C once the TV is done.
 
 **TV:** in TizenBrew's module manager add `gh/Woww2711/tizenbrew-th08@0.0.4`, then open

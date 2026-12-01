@@ -1,6 +1,6 @@
-// TH08 TizenBrew module service (milestone 1b: the game, v0.0.4).
+// TH08 TizenBrew module service.
 // TizenBrew 2.0.x runs this file in a vm sandbox with require, tizen and module. Its Node
-// on the Q7F is v18.18.2 (milestone 0); ES5 syntax keeps a margin.
+// on the Q7F it was tested on is v18.18.2; ES5 syntax keeps a margin.
 var fs = require('fs');
 var path = require('path');
 var http = require('http');
