@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const http = require('node:http');
-const { loadService, waitFor, tempDir, preinstall, syntheticByte } = require('./harness');
+const { loadService, waitFor, tempDir, preinstall, syntheticByte, syntheticData, manifestOf, sha256 } = require('./harness');
 const RemoteFile = require('../launcher/remote-file.js');
 
 const SERVICE = 'http://127.0.0.1:18780';
@@ -150,4 +150,26 @@ test('onRead hears every read with its range, time and error', async () => {
   assert.deepEqual(seen.map((r) => [r.name, r.start, r.length, r.error && r.error.slice(0, 25)]),
     [['thbgm.dat', 16, 16, null], ['missing.bin', 0, 16, 'expected HTTP 206, got 40']]);
   assert.ok(seen.every((r) => typeof r.ms === 'number' && r.ms >= 0));
+});
+
+// The way the runtime reads the game data through the service: th08.dat whole, thbgm.dat in
+// 64 KiB ranges at the start, the middle, the end and 8 in a row.
+test('the game data reads through the service: th08.dat whole, thbgm.dat in exact ranges', async () => {
+  const data = syntheticData();
+  const files = manifestOf(data);
+  const th08 = files.find((f) => f.name === 'th08.dat');
+  const whole = Buffer.from(await new RemoteFile(SERVICE, 'th08.dat', th08.size).arrayBuffer());
+  assert.equal(whole.length, 4096);
+  assert.equal(sha256(whole), th08.sha256);
+  const bgm = new RemoteFile(SERVICE, 'thbgm.dat', SIZE);
+  const CHUNK = 65536, mid = SIZE / 2;
+  const ranges = [[0, CHUNK], [mid, mid + CHUNK], [SIZE - CHUNK, SIZE]];
+  for (let i = 0; i < 8; i++) ranges.push([mid + i * CHUNK, mid + (i + 1) * CHUNK]);
+  for (const [a, b] of ranges) {
+    const bytes = new Uint8Array(await bgm.slice(a, b).arrayBuffer());
+    assert.equal(bytes.length, b - a, a + '-' + b);
+    for (let i = 0; i < bytes.length; i++) if (bytes[i] !== syntheticByte(a + i)) assert.fail('byte ' + (a + i));
+  }
+  await assert.rejects(new RemoteFile(SERVICE, 'th08.dat', th08.size + 1).arrayBuffer(), /expected 4097 bytes/);
+  await assert.rejects(new RemoteFile(SERVICE, 'thbgm.dat', SIZE + 1).slice(0, CHUNK).arrayBuffer());
 });
