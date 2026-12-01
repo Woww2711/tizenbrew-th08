@@ -4,6 +4,7 @@ const assert = require('node:assert');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
+const { spawn } = require('node:child_process');
 const path = require('node:path');
 const { loadService, waitFor, tempDir, deadPort, makeTarGz, VERSION, BUILD_FILES } = require('./harness');
 
@@ -177,6 +178,43 @@ test('an error response that is cut fails cleanly and the service keeps answerin
     const r = await fetch('http://127.0.0.1:18811/status');
     assert.strictEqual(r.status, 200);
   } finally { svc.onStop(); }
+});
+
+// The service in a child process that stops it on a line from stdin: the process exits only
+// once no request, timer or server of the service is left.
+const STOPPABLE = `
+const { loadService } = require(${JSON.stringify(path.join(__dirname, 'harness.js'))});
+const svc = loadService({});
+process.stdin.once('data', () => { svc.onStop(); process.stdin.destroy(); });
+`;
+
+test('a stop during a download that never answers ends it at once, also after a redirect', async () => {
+  const seen = [], closed = [];
+  const hang = http.createServer((req, res) => {
+    if (req.url === '/hop') { res.writeHead(302, { Location: '/hang' }); return res.end(); }
+    seen.push(req.url);
+    req.socket.on('close', () => closed.push(req.url));
+  });
+  await new Promise((r) => hang.listen(0, '127.0.0.1', r));
+  const base = 'http://127.0.0.1:' + hang.address().port;
+  try {
+    for (const route of ['/hang', '/hop']) {
+      const dataDir = tempDir();
+      const n = seen.length + 1;
+      const child = spawn(process.execPath, ['-e', STOPPABLE], { stdio: ['pipe', 'inherit', 'inherit'],
+        env: Object.assign({}, process.env, envFor(dataDir, 18779, { TH08_BUILD_URL: base + route })) });
+      const exited = new Promise((r) => child.once('exit', (code) => r(code)));
+      try {
+        await waitFor(() => seen.length === n);
+        child.stdin.write('stop\n');
+        const timeout = new Promise((r) => setTimeout(() => r('still running after 5 s'), 5000).unref());
+        assert.equal(await Promise.race([exited, timeout]), 0, route);
+        await waitFor(() => closed.length === n);
+        assert.ok(!fs.existsSync(path.join(dataDir, 'th08', 'build')), 'nothing activated');
+        assert.ok(!fs.existsSync(path.join(dataDir, 'th08', 'state.json')) || !state(dataDir).buildReady);
+      } finally { child.kill(); }
+    }
+  } finally { hang.closeAllConnections(); hang.close(); }
 });
 
 test('Node older than 10.4 is refused with a clear error', async () => {

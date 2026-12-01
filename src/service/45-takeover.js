@@ -130,6 +130,7 @@ function stopService(reason) {
   log('stopping: ' + reason);
   clearTimeout(blockedTimer);
   cancelSetup();
+  cancelDownloads();
   openHandler = null;
   server.close();
   if (typeof server.closeAllConnections === 'function') server.closeAllConnections();

@@ -10,19 +10,30 @@
 // The launcher URL, file://<DATA>/th08/build/launcher.html, is the same for every version.
 
 var DOWNLOAD_TIMEOUT_MS = 60000;
+var activeDownloads = [];       // a cancel function per request in flight, see cancelDownloads()
 
 // GET into memory, following redirects (GitHub release assets redirect to a CDN). One overall
 // deadline per request, and a body cut short (aborted, or shorter than Content-Length) rejects.
+// Once the service stopped, no request starts and the one in flight is aborted.
 function download(url, redirects) {
   redirects = redirects || 0;
   return new Promise(function (resolve, reject) {
+    if (status.state === 'stopped') return reject(new Error('service stopped'));
     var settled = false, timer = null, req;
-    function settle(err, buf) {
-      if (settled) return;
+    // Ends this request's bookkeeping: once only, timer cleared, no longer cancellable.
+    function finish() {
+      if (settled) return false;
       settled = true;
       clearTimeout(timer);
+      var i = activeDownloads.indexOf(cancel);
+      if (i >= 0) activeDownloads.splice(i, 1);
+      return true;
+    }
+    function settle(err, buf) {
+      if (!finish()) return;
       if (err) { req.abort(); reject(err); } else resolve(buf);
     }
+    function cancel() { settle(new Error('service stopped')); }
     var opts = urlLib.parse(url);
     opts.headers = { 'User-Agent': 'tizenbrew-th08' };
     req = (opts.protocol === 'https:' ? https : http).get(opts, function (res) {
@@ -30,8 +41,7 @@ function download(url, redirects) {
       res.on('aborted', function () { settle(new Error('connection cut short: ' + url)); });
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         if (redirects >= 5) { settle(new Error('too many redirects: ' + url)); res.destroy(); return; }
-        settled = true;
-        clearTimeout(timer);
+        if (!finish()) return res.destroy();
         res.destroy(); // the body is not needed
         return resolve(download(urlLib.resolve(url, res.headers.location), redirects + 1));
       }
@@ -48,11 +58,17 @@ function download(url, redirects) {
         settle(null, Buffer.concat(chunks));
       });
     });
+    activeDownloads.push(cancel);
     timer = setTimeout(function () {
       settle(new Error('download took longer than ' + DOWNLOAD_TIMEOUT_MS / 1000 + ' s: ' + url));
     }, DOWNLOAD_TIMEOUT_MS);
     req.on('error', function (e) { settle(e); });
   });
+}
+
+// Called by stopService(): aborts every download in flight (its promise rejects).
+function cancelDownloads() {
+  activeDownloads.slice().forEach(function (cancel) { cancel(); });
 }
 
 function sha256(buf) {
