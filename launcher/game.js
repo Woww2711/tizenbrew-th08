@@ -120,12 +120,10 @@ var Module = typeof document === 'undefined' ? null : (function () {
   var readBroken = false, audioPrompt = false, padStart = false, showStats = false, padWarned = false;
   var menu = null;               // null, or { items, at, confirm } while the launcher menu is open
 
+  // Fire and forget, 3 s at most.
   function post(body) {
-    var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
-    var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, 3000);
-    fetch(SERVICE + '/report', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body), signal: ctrl ? ctrl.signal : undefined })
-      .then(function () { clearTimeout(timer); }, function () { clearTimeout(timer); });
+    RemoteFile.timedFetch(SERVICE + '/report', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body) }, 3000).then(null, function () {});
   }
   var report = TH08Game.createReporter(post, function () { return Date.now(); }, 10000);
 
@@ -213,12 +211,11 @@ var Module = typeof document === 'undefined' ? null : (function () {
     if (v.state === 'saved' && v.flushes === 1) report('save-saved', 'info', 'first flush', v);
   }
 
+  // The service's /status, or null on any failure or after 5 s.
   function getStatus() {
-    var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
-    var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, 5000);
-    return fetch(SERVICE + '/status', { signal: ctrl ? ctrl.signal : undefined }).then(function (res) {
+    return RemoteFile.timedFetch(SERVICE + '/status', {}, 5000, function (res) {
       return res.json();
-    }).then(function (s) { clearTimeout(timer); return s; }, function () { clearTimeout(timer); return null; });
+    }).then(null, function () { return null; });
   }
 
   var onRuntimeReady = null;
@@ -425,19 +422,14 @@ var Module = typeof document === 'undefined' ? null : (function () {
   }
   function sendShutdown() {
     // 5 s deadline: a hung request must not keep the menu busy (Back would do nothing).
-    var ctrl = typeof AbortController === 'function' ? new AbortController() : null, over = false;
     function end(text) {
-      if (over) return;
-      over = true;
-      clearTimeout(timer);
       if (menu) { menu.busy = false; menu.confirm = false; $('dialog').textContent = text; }
       setTimeout(function () { if (menu) closeMenu(); }, 4000);
     }
-    var timer = setTimeout(function () { if (ctrl) ctrl.abort(); end('Gửi /shutdown quá 5 giây: bỏ qua.'); }, 5000);
-    fetch(SERVICE + '/shutdown', { method: 'POST', signal: ctrl ? ctrl.signal : undefined }).then(function (res) {
+    RemoteFile.timedFetch(SERVICE + '/shutdown', { method: 'POST' }, 5000).then(function (res) {
       end('Đã gửi /shutdown: HTTP ' + res.status + '. Chờ lần đọc nhạc tiếp theo báo lỗi…');
     }, function (e) {
-      end('Gửi /shutdown lỗi: ' + e.message);
+      end(e.timeout ? 'Gửi /shutdown quá 5 giây: bỏ qua.' : 'Gửi /shutdown lỗi: ' + e.message);
     });
   }
   var MENU_KEYS = { 38: 'up', 40: 'down', 13: 'ok', 27: 'back', 10009: 'back', 113: 'back' };

@@ -173,3 +173,20 @@ test('the game data reads through the service: th08.dat whole, thbgm.dat in exac
   await assert.rejects(new RemoteFile(SERVICE, 'th08.dat', th08.size + 1).arrayBuffer(), /expected 4097 bytes/);
   await assert.rejects(new RemoteFile(SERVICE, 'thbgm.dat', SIZE + 1).slice(0, CHUNK).arrayBuffer());
 });
+
+test('timedFetch resolves the response or use(res), and rejects at its deadline marked timeout', async () => {
+  const res = await RemoteFile.timedFetch(SERVICE + '/status', {}, 2000);
+  assert.equal(res.status, 200);
+  await res.arrayBuffer();
+  const body = await RemoteFile.timedFetch(SERVICE + '/status', { method: 'GET' }, 2000, (r) => r.json());
+  assert.equal(body.state, 'ready');
+  const t0 = performance.now();
+  // /file/never gets no answer from the odd server.
+  const err = await RemoteFile.timedFetch('http://127.0.0.1:18781/file/never', {}, 200).then(() => null, (e) => e);
+  assert.ok(err && err.timeout, String(err));
+  assert.match(err.message, /^no answer after 200 ms/);
+  assert.ok(performance.now() - t0 < 2000);
+  const failed = await RemoteFile.timedFetch(SERVICE + '/status', {}, 2000, () => { throw new Error('use failed'); })
+    .then(() => null, (e) => e);
+  assert.ok(failed && !failed.timeout && failed.message === 'use failed');
+});

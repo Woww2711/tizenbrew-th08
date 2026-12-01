@@ -14,31 +14,41 @@
     return n < 0 ? Math.max(size + n, 0) : Math.min(n, size);
   }
 
-  function request(url, headers, checkResponse, ms) {
+  // fetch(url, init) with one deadline of `ms` over the fetch and use(res) (optional; without
+  // it the promise resolves the response). At the deadline it rejects with an Error whose
+  // `timeout` is true; on that or any other failure the request is aborted, which also drops
+  // a body nobody reads. Without AbortController the deadline still rejects, but the
+  // connection stays open.
+  function timedFetch(url, init, ms, use) {
     var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
-    var timer;
-    // Without AbortController the timeout still rejects, but the connection stays open.
-    var work = fetch(url, { headers: headers, signal: ctrl ? ctrl.signal : undefined }).then(function (res) {
-      var problem = checkResponse(res);
-      if (problem) {
-        if (ctrl) ctrl.abort();
-        throw new Error(problem + ' (' + url + ')');
-      }
-      return res.arrayBuffer();
-    });
+    var timer, opts = {};
+    for (var k in init) if (Object.prototype.hasOwnProperty.call(init, k)) opts[k] = init[k];
+    opts.signal = ctrl ? ctrl.signal : undefined;
+    var work = fetch(url, opts).then(function (res) { return use ? use(res) : res; });
     work.catch(function () {});
     var timeout = new Promise(function (resolve, reject) {
       timer = setTimeout(function () {
+        var err = new Error('no answer after ' + ms + ' ms (' + url + ')');
+        err.timeout = true;
+        reject(err);              // before the abort, so the deadline is what the caller hears
         if (ctrl) ctrl.abort();
-        reject(new Error('no answer after ' + ms + ' ms (' + url + ')'));
       }, ms);
     });
-    return Promise.race([work, timeout]).then(function (buf) {
+    return Promise.race([work, timeout]).then(function (value) {
       clearTimeout(timer);
-      return buf;
+      return value;
     }, function (err) {
       clearTimeout(timer);
+      if (ctrl) ctrl.abort();
       throw err;
+    });
+  }
+
+  function request(url, headers, checkResponse, ms) {
+    return timedFetch(url, { headers: headers }, ms, function (res) {
+      var problem = checkResponse(res);
+      if (problem) throw new Error(problem + ' (' + url + ')');
+      return res.arrayBuffer();
     });
   }
 
@@ -109,6 +119,9 @@
       }
     };
   };
+
+  // Shared with game.js (loaded after this file) for its own bounded requests.
+  RemoteFile.timedFetch = timedFetch;
 
   if (typeof module === 'object' && module.exports) module.exports = RemoteFile;
   else root.RemoteFile = RemoteFile;
