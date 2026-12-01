@@ -19,6 +19,7 @@ var TH08Input = (function () {
   var BUTTONS = { 0: 90, 1: 88, 4: 16, 5: 16, 9: 27, 12: 38, 13: 40, 14: 37, 15: 39 };
   var NAMES = { 0: 'a', 1: 'b', 8: 'select', 9: 'start', 12: 'up', 13: 'down', 14: 'left', 15: 'right' };
   var STICK_ON = 0.5, STICK_OFF = 0.35, MENU_HOLD_MS = 2000;
+  var STICK_VK = { up: 38, down: 40, left: 37, right: 39 };   // left stick direction → VK
 
   // { vk } for a game key, { action: 'menu' } for F2 (the launcher menu), null for anything else.
   function classify(e) {
@@ -107,8 +108,7 @@ var TH08Input = (function () {
       Object.keys(BUTTONS).forEach(function (b) {
         if (now_[b]) hold('p:b' + b, BUTTONS[b]); else release('p:b' + b);
       });
-      var stickVk = { up: 38, down: 40, left: 37, right: 39 };
-      Object.keys(dirs).forEach(function (d) { if (dirs[d]) hold('p:s' + d, stickVk[d]); else release('p:s' + d); });
+      Object.keys(dirs).forEach(function (d) { if (dirs[d]) hold('p:s' + d, STICK_VK[d]); else release('p:s' + d); });
       commit();
       return info;
     }

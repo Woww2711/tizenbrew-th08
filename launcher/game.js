@@ -471,10 +471,11 @@ var Module = typeof document === 'undefined' ? null : (function () {
   function samplePad() {
     var visible = document.visibilityState === 'visible', focused = document.hasFocus();
     if ((phase !== 'running' || menu) && phase !== 'failed') input.lock();     // the pad sends to the game only while it runs
-    var info = input.sample(navigator.getGamepads ? navigator.getGamepads() : [], performance.now(), focused, visible);
+    var pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    var info = input.sample(pads, performance.now(), focused, visible);
     if (info.connected && !padSeen) {
       padSeen = true;
-      var p = TH08Input.choosePad(navigator.getGamepads()).pad;
+      var p = TH08Input.choosePad(pads).pad;
       report('pad', 'info', 'gamepad: ' + p.id, { mapping: p.mapping, buttons: p.buttons.length, axes: p.axes.length });
       if (!info.standard) banners.set('pad', 'warn', 'Tay cầm không theo chuẩn (' + p.id + '): nút có thể bị đổi chỗ.');
     }
