@@ -44,11 +44,13 @@ var TH08Saves = (function () {
     return FS.readdir(dir).filter(function (n) { return n !== '.' && n !== '..'; });
   }
 
+  // rm -rf p: a directory with everything in it, or a file.
+  function removePath(FS, p) {
+    if (FS.isDir(FS.lstat(p).mode)) { removeTree(FS, p); FS.rmdir(p); } else FS.unlink(p);
+  }
+
   function removeTree(FS, dir) {
-    entries(FS, dir).forEach(function (n) {
-      var p = dir + '/' + n;
-      if (FS.isDir(FS.lstat(p).mode)) { removeTree(FS, p); FS.rmdir(p); } else FS.unlink(p);
-    });
+    entries(FS, dir).forEach(function (n) { removePath(FS, dir + '/' + n); });
   }
 
   // Game data must never land in browser storage; true if something was removed.
@@ -57,7 +59,7 @@ var TH08Saves = (function () {
     entries(FS, dir).forEach(function (n) {
       var p = dir + '/' + n, isDir = FS.isDir(FS.lstat(p).mode);
       if (RETAIL.indexOf(n.toLowerCase()) >= 0) {
-        if (isDir) { removeTree(FS, p); FS.rmdir(p); } else FS.unlink(p);
+        removePath(FS, p);
         removed = true;
       } else if (isDir) {
         removed = removeRetail(FS, p) || removed;
