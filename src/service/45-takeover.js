@@ -30,34 +30,9 @@ function tryListen() {
 }
 
 // A request to whatever holds 127.0.0.1:PORT. Resolves { status, body } (body parsed as JSON
-// when possible) or null on any failure or after `ms`.
+// when possible, the answer cut at 64 KiB) or null on any failure or after `ms`.
 function askPort(method, pathname, body, ms) {
-  return new Promise(function (resolve) {
-    var settled = false, timer;
-    function settle(value) {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      req.abort();
-      resolve(value);
-    }
-    var req = http.request({ host: '127.0.0.1', port: PORT, path: pathname, method: method,
-      headers: { 'Content-Type': 'application/json' } }, function (res) {
-      var text = '';
-      res.setEncoding('utf8');
-      res.on('data', function (c) { if (text.length < 65536) text += c; });
-      res.on('end', function () {
-        var parsed = null;
-        try { parsed = JSON.parse(text); } catch (e) { parsed = null; }
-        settle({ status: res.statusCode, body: parsed });
-      });
-      res.on('error', function () { settle(null); });
-      res.on('aborted', function () { settle(null); });
-    });
-    timer = setTimeout(function () { settle(null); }, ms);
-    req.on('error', function () { settle(null); });
-    req.end(body || undefined);
-  });
+  return localJson(PORT, method, pathname, body, ms, { bytes: 65536, truncate: true });
 }
 
 // Resolves true once listening, false if still busy after `tries` attempts or stopped.

@@ -19,11 +19,13 @@ function listeningPorts() {
   return ports;
 }
 
-// GET JSON from 127.0.0.1:port. Resolves null on any failure, after 1 s overall, or past 1 MB,
-// so one odd listening port cannot stall or crash the DevTools search.
-function getJson(port, pathname) {
+// A request to 127.0.0.1:port expecting JSON. Resolves { status, body } (body parsed as
+// JSON, else null) or null on any failure or after `ms` overall. `body` undefined sends a
+// plain request; null or a string sends it as JSON (Content-Type set). Past cap.bytes of
+// text the answer is cut there (cap.truncate) or resolves null.
+function localJson(port, method, pathname, body, ms, cap) {
   return new Promise(function (resolve) {
-    var settled = false, req, timer;
+    var settled = false, timer;
     function settle(value) {
       if (settled) return;
       settled = true;
@@ -31,23 +33,38 @@ function getJson(port, pathname) {
       req.abort();
       resolve(value);
     }
-    req = http.get({ host: '127.0.0.1', port: port, path: pathname }, function (res) {
+    var opts = { host: '127.0.0.1', port: port, path: pathname, method: method };
+    if (body !== undefined) opts.headers = { 'Content-Type': 'application/json' };
+    var req = http.request(opts, function (res) {
       var text = '';
       res.setEncoding('utf8');
       res.on('data', function (c) {
+        if (cap.truncate) {
+          if (text.length < cap.bytes) text += c;
+          return;
+        }
         text += c;
-        if (text.length > 1048576) settle(null);
+        if (text.length > cap.bytes) settle(null);
       });
       res.on('end', function () {
-        var value = null;
-        try { value = JSON.parse(text); } catch (e) { value = null; }
-        settle(value);
+        var parsed = null;
+        try { parsed = JSON.parse(text); } catch (e) { parsed = null; }
+        settle({ status: res.statusCode, body: parsed });
       });
       res.on('error', function () { settle(null); });
       res.on('aborted', function () { settle(null); });
     });
-    timer = setTimeout(function () { settle(null); }, 1000);
+    timer = setTimeout(function () { settle(null); }, ms);
     req.on('error', function () { settle(null); });
+    req.end(body || undefined);
+  });
+}
+
+// GET JSON from 127.0.0.1:port. Resolves null on any failure, after 1 s overall, or past 1 MB,
+// so one odd listening port cannot stall or crash the DevTools search.
+function getJson(port, pathname) {
+  return localJson(port, 'GET', pathname, undefined, 1000, { bytes: 1048576, truncate: false }).then(function (r) {
+    return r ? r.body : null;
   });
 }
 
