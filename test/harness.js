@@ -3,6 +3,7 @@
 // does: in a vm context holding copies of Node's globals plus require, tizen and module.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -48,6 +49,17 @@ function tempDir() {
   if (!created.length) process.once('exit', removeCreated);
   created.push(dir);
   return dir;
+}
+
+// A port where nothing is served: each connection is accepted then reset, so a request to it
+// fails at once (a closed port can hang instead, e.g. under WSL's mirrored networking).
+// Resolves { port, url, close }; close it when the test ends.
+async function deadPort() {
+  const server = net.createServer((s) => s.destroy());
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+  return { port, url: 'http://127.0.0.1:' + port + '/never',
+    close: () => new Promise((r) => server.close(() => r())) };
 }
 
 function syntheticByte(i) {
@@ -118,5 +130,5 @@ function makeTarGz(files) {
   return zlib.gzipSync(Buffer.concat(blocks));
 }
 
-module.exports = { loadService, waitFor, tempDir, preinstall, makeTarGz, syntheticByte, syntheticData, manifestOf,
+module.exports = { loadService, waitFor, deadPort, tempDir, preinstall, makeTarGz, syntheticByte, syntheticData, manifestOf,
   writeDataSet, sha256, VERSION, ROOT, BUILD_FILES };

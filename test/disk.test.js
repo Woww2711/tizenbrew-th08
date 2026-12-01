@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const { loadService, waitFor, tempDir, preinstall } = require('./harness');
+const { loadService, waitFor, tempDir, preinstall, deadPort } = require('./harness');
 
 test('status.disk reports free and total bytes of the data filesystem via fs.statfs', async () => {
   const dataDir = tempDir();
@@ -37,10 +37,11 @@ test('without fs.statfs (Node < 18.15) status.disk comes from df', async () => {
 });
 
 test('a data dir that cannot be read reports the error instead of numbers', async () => {
-  const svc = loadService({ TH08_DATA_DIR: tempDir(), TH08_PORT: '18816', TH08_BUILD_URL: 'http://127.0.0.1:9/never' });
+  const dead = await deadPort();
+  const svc = loadService({ TH08_DATA_DIR: tempDir(), TH08_PORT: '18816', TH08_BUILD_URL: dead.url });
   try {
     const d = await svc._test.diskSpace('/nonexistent/th08-disk-test');
     assert.equal(d.method, 'statfs');
     assert.match(d.error, /ENOENT/);
-  } finally { svc.onStop(); }
+  } finally { svc.onStop(); await dead.close(); }
 });

@@ -5,7 +5,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
-const { loadService, waitFor, tempDir, makeTarGz, VERSION, BUILD_FILES } = require('./harness');
+const { loadService, waitFor, tempDir, deadPort, makeTarGz, VERSION, BUILD_FILES } = require('./harness');
 
 const BUILD = makeTarGz({
   'th08-web.html': Buffer.from('<html>'),
@@ -80,13 +80,14 @@ test('installs the runtime and launcher files into build/ through staging', asyn
 test('a complete build of this version is kept without downloading', async () => {
   const dataDir = tempDir();
   fakeBuild(dataDir, 'build', VERSION, 'kept');
-  const svc = loadService(envFor(dataDir, 18788, { TH08_BUILD_URL: 'http://127.0.0.1:9/never' }));
+  const dead = await deadPort();
+  const svc = loadService(envFor(dataDir, 18788, { TH08_BUILD_URL: dead.url }));
   try {
     await settled(svc);
     assert.equal(svc.status.state, 'ready', svc.status.error);
     assert.ok(!svc.status.log.some((l) => l.indexOf('download') >= 0), 'no download');
     assert.equal(fs.readFileSync(path.join(dataDir, 'th08', 'build', 'game.js'), 'utf8'), 'kept game.js');
-  } finally { svc.onStop(); }
+  } finally { svc.onStop(); await dead.close(); }
 });
 
 test('an older build is replaced and state.json keeps fields it does not own', async () => {
@@ -121,7 +122,8 @@ test('an activation cut after build → build.old is undone at start', async () 
   const dataDir = tempDir();
   fakeBuild(dataDir, 'build.old', VERSION, 'old');
   fakeBuild(dataDir, 'staging/build', VERSION, 'half');
-  const svc = loadService(envFor(dataDir, 18786, { TH08_BUILD_URL: 'http://127.0.0.1:9/never' }));
+  const dead = await deadPort();
+  const svc = loadService(envFor(dataDir, 18786, { TH08_BUILD_URL: dead.url }));
   try {
     await settled(svc);
     assert.equal(svc.status.state, 'ready', svc.status.error);
@@ -129,20 +131,21 @@ test('an activation cut after build → build.old is undone at start', async () 
     assert.ok(!fs.existsSync(path.join(dataDir, 'th08', 'build.old')));
     assert.ok(!fs.existsSync(path.join(dataDir, 'th08', 'staging')));
     assert.ok(svc.status.log.some((l) => /restored build\.old/.test(l)));
-  } finally { svc.onStop(); }
+  } finally { svc.onStop(); await dead.close(); }
 });
 
 test('an activation cut after staging/build → build keeps the new build', async () => {
   const dataDir = tempDir();
   fakeBuild(dataDir, 'build.old', '0.0.1-old', 'old');
   fakeBuild(dataDir, 'build', VERSION, 'new');
-  const svc = loadService(envFor(dataDir, 18785, { TH08_BUILD_URL: 'http://127.0.0.1:9/never' }));
+  const dead = await deadPort();
+  const svc = loadService(envFor(dataDir, 18785, { TH08_BUILD_URL: dead.url }));
   try {
     await settled(svc);
     assert.equal(svc.status.state, 'ready', svc.status.error);
     assert.equal(fs.readFileSync(path.join(dataDir, 'th08', 'build', 'game.js'), 'utf8'), 'new game.js');
     assert.ok(!fs.existsSync(path.join(dataDir, 'th08', 'build.old')));
-  } finally { svc.onStop(); }
+  } finally { svc.onStop(); await dead.close(); }
 });
 
 test('an empty or cut launcher download fails the install', async () => {

@@ -7,7 +7,7 @@ const assert = require('node:assert');
 const { spawn, execFile } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
-const { loadService, waitFor, tempDir, syntheticData, manifestOf, ROOT } = require('./harness');
+const { loadService, waitFor, tempDir, deadPort, syntheticData, manifestOf, ROOT } = require('./harness');
 
 const PS = '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe';
 const CURL = '/mnt/c/Windows/System32/curl.exe';
@@ -56,10 +56,11 @@ test('the manifest lists both files with size and SHA-256, and the service accep
   assert.equal(r.headers['content-type'], 'application/json');
   assert.equal(r.headers.connection, 'close');
   assert.deepEqual(JSON.parse(r.body.toString()), { files: manifestOf(syntheticData()) });
-  const svc = loadService({ TH08_DATA_DIR: tempDir(), TH08_PORT: '18848', TH08_BUILD_URL: 'http://127.0.0.1:9/never' });
+  const dead = await deadPort();
+  const svc = loadService({ TH08_DATA_DIR: tempDir(), TH08_PORT: '18848', TH08_BUILD_URL: dead.url });
   try {
     assert.deepEqual(svc._test.parseManifest(r.body.toString()), manifestOf(syntheticData()));
-  } finally { svc.onStop(); }
+  } finally { svc.onStop(); await dead.close(); }
 });
 
 test('each file is sent whole with its Content-Length', { skip: SKIP }, async () => {

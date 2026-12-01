@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const { loadService, waitFor, tempDir, preinstall, syntheticData, manifestOf } = require('./harness');
+const { loadService, waitFor, tempDir, deadPort, preinstall, syntheticData, manifestOf } = require('./harness');
 const { startFakePc } = require('./fake-pc');
 
 const TOKEN = '12345678';
@@ -67,14 +67,15 @@ test('bad input answers 400 and starts nothing; a setup before the build is read
     }
     assert.equal(t.svc.status.setup, null);
   } finally { t.svc.onStop(); }
-  const broken = start(18838, { env: { TH08_BUILD_URL: 'http://127.0.0.1:9/never' } });
+  const dead = await deadPort();
+  const broken = start(18838, { env: { TH08_BUILD_URL: dead.url } });
   fs.rmSync(path.join(broken.root, 'build'), { recursive: true });
   try {
     await waitFor(() => broken.svc.status.state === 'error');
     const res = await postSetup(broken.base, { ip: '127.0.0.1', port: 18851, token: TOKEN });
     assert.equal(res.status, 409);
     assert.equal((await res.json()).code, 'not-ready');
-  } finally { broken.svc.onStop(); }
+  } finally { broken.svc.onStop(); await dead.close(); }
 });
 
 test('a second POST /setup while one runs answers 409', async () => {
@@ -93,16 +94,17 @@ test('a second POST /setup while one runs answers 409', async () => {
 
 test('a wrong token, or no server at ip:port, fails at the manifest and writes nothing', async () => {
   const pc = await startFakePc({ port: 18852, token: TOKEN, data: syntheticData() });
+  const dead = await deadPort();
   const t = start(18840);
   try {
     let s = await setupTo(t, 18852, '87654321');
     assert.deepEqual([s.state, s.phase, s.error.code], ['error', 'manifest', 'token']);
-    s = await setupTo(t, 18859);
+    s = await setupTo(t, dead.port);
     assert.deepEqual([s.state, s.phase, s.error.code], ['error', 'manifest', 'network']);
     assert.match(s.error.message, /cannot reach the PC server/);
     assert.ok(!fs.existsSync(path.join(t.root, 'retail')) && !fs.existsSync(path.join(t.root, 'staging')));
     assert.equal(t.svc.status.ready, false);
-  } finally { t.svc.onStop(); await pc.close(); }
+  } finally { t.svc.onStop(); await pc.close(); await dead.close(); }
 });
 
 test('a manifest that does not list exactly th08.dat and thbgm.dat, well formed, is refused', async () => {
@@ -265,21 +267,22 @@ test('a staging cleanup that throws still ends the setup with the original error
     rmdirSync: (p) => (flag.fail ? boom() : realFs.rmdirSync(p)) });
   const globals = { require: (name) => (name === 'fs' ? fakeFs : require(name)) };
   const t = start(18867, { globals });
+  const dead = await deadPort();
   try {
     await waitFor(() => t.svc.status.state === 'ready');
     fs.mkdirSync(path.join(t.root, 'staging'), { recursive: true });
     fs.writeFileSync(path.join(t.root, 'staging', 'junk'), 'x');
     flag.fail = true;
     // No server at this port: the manifest fails, then the cleanup throws.
-    assert.equal((await postSetup(t.base, { ip: '127.0.0.1', port: 18868, token: TOKEN })).status, 202);
+    assert.equal((await postSetup(t.base, { ip: '127.0.0.1', port: dead.port, token: TOKEN })).status, 202);
     await waitFor(() => t.svc.status.setup.state !== 'running', 10000);
     assert.equal(t.svc.status.setup.state, 'error');
     assert.notEqual(t.svc.status.setup.error.code, 'EIO', 'the original error is kept');
     assert.ok(t.svc.status.setup.finishedAt);
     flag.fail = false;
-    const again = await postSetup(t.base, { ip: '127.0.0.1', port: 18868, token: TOKEN });
+    const again = await postSetup(t.base, { ip: '127.0.0.1', port: dead.port, token: TOKEN });
     assert.equal(again.status, 202, 'the slot is free again');
     await new Promise((r) => setTimeout(r, 100));
     assert.deepEqual(unhandled, []);
-  } finally { process.removeListener('unhandledRejection', onUnhandled); t.svc.onStop(); }
+  } finally { process.removeListener('unhandledRejection', onUnhandled); t.svc.onStop(); await dead.close(); }
 });

@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const crypto = require('node:crypto');
 const http = require('node:http');
-const { loadService, waitFor, tempDir, preinstall } = require('./harness');
+const { loadService, waitFor, tempDir, preinstall, deadPort } = require('./harness');
 
 const MODULE_PAGE = 'http://127.0.0.1:8081/module/gh%2FWoww2711%2Ftizenbrew-th08/app/index.html';
 
@@ -103,13 +103,14 @@ test('without a matching page the open error is reported on status', async () =>
 });
 
 test('POST /open before the launcher is installed answers 409', async () => {
+  const dead = await deadPort();
   const svc = loadService({ TH08_DATA_DIR: tempDir(), TH08_PORT: '18806',
-    TH08_BUILD_URL: 'http://127.0.0.1:9/never', TH08_DEVTOOLS_PORTS: '18895' });
+    TH08_BUILD_URL: dead.url, TH08_DEVTOOLS_PORTS: '18895' });
   try {
     await waitFor(() => svc.status.state !== 'starting');
     const res = await fetch('http://127.0.0.1:18806/open', { method: 'POST' });
     assert.equal(res.status, 409);
-  } finally { svc.onStop(); }
+  } finally { svc.onStop(); await dead.close(); }
 });
 
 test('a slow or broken port does not stall the DevTools search', async () => {

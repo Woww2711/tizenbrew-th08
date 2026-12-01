@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const { loadService, tempDir, VERSION, ROOT } = require('./harness');
+const { loadService, tempDir, deadPort, VERSION, ROOT } = require('./harness');
 
 test('package.json declares a TizenBrew app module with a service', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
@@ -13,12 +13,13 @@ test('package.json declares a TizenBrew app module with a service', () => {
   assert.deepEqual(pkg.keys, []);
 });
 
-test('service.js loads in a TizenBrew-like sandbox and reports its version', () => {
-  const svc = loadService({ TH08_DATA_DIR: tempDir(), TH08_PORT: '18899', TH08_BUILD_URL: 'http://127.0.0.1:9/never' });
+test('service.js loads in a TizenBrew-like sandbox and reports its version', async () => {
+  const dead = await deadPort();
+  const svc = loadService({ TH08_DATA_DIR: tempDir(), TH08_PORT: '18899', TH08_BUILD_URL: dead.url });
   try {
     assert.equal(svc.status.version, VERSION);
     assert.equal(svc.status.node, process.version);
-  } finally { svc.onStop(); }
+  } finally { svc.onStop(); await dead.close(); }
 });
 
 test('code that runs on the TV uses ES5 syntax', () => {
