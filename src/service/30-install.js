@@ -148,20 +148,25 @@ function buildVersionOf(dir) {
   return marker;
 }
 
-// An activation cut short leaves build.old/: keep build/ if it is whole, else put the old
-// one back. Leftover staging/ is always removed.
-function recover(root) {
-  var build = path.join(root, 'build'), old = path.join(root, 'build.old');
-  if (fs.existsSync(old)) {
-    if (buildVersionOf(build)) {
-      removeTree(old);
-      log('removed build.old');
-    } else {
-      removeTree(build);
-      fs.renameSync(old, build);
-      log('restored build.old');
-    }
+// <name>.old/ is left by an activation cut short (see activateDir): keep <name>/ if
+// isWhole(<name>/), else put the old one back.
+function recoverDir(root, name, isWhole) {
+  var dir = path.join(root, name), old = path.join(root, name + '.old');
+  if (!fs.existsSync(old)) return;
+  if (isWhole(dir)) {
+    removeTree(old);
+    log('removed ' + name + '.old');
+  } else {
+    removeTree(dir);
+    fs.renameSync(old, dir);
+    log('restored ' + name + '.old');
   }
+}
+
+// Undoes or completes a build activation cut short (build/ is kept if it is a whole build of
+// any version). Leftover staging/ is always removed.
+function recover(root) {
+  recoverDir(root, 'build', buildVersionOf);
   removeTree(path.join(root, 'staging'));
 }
 
@@ -206,13 +211,14 @@ function installLauncher(dir) {
   }, Promise.resolve());
 }
 
-// staging/build → build: (1) build → build.old, (2) staging/build → build, (3) remove
-// build.old.
-function activate(root) {
+// staging/<name> → <name> as a whole: (1) <name> → <name>.old, (2) staging/<name> → <name>,
+// (3) remove <name>.old, then staging/. recoverDir() completes or undoes a cut one at the
+// next start.
+function activateDir(root, name) {
   checkRunning();
-  var build = path.join(root, 'build'), old = path.join(root, 'build.old');
-  if (fs.existsSync(build)) fs.renameSync(build, old);
-  fs.renameSync(path.join(root, 'staging', 'build'), build);
+  var dir = path.join(root, name), old = path.join(root, name + '.old');
+  if (fs.existsSync(dir)) fs.renameSync(dir, old);
+  fs.renameSync(path.join(root, 'staging', name), dir);
   removeTree(old);
   removeTree(path.join(root, 'staging'));
 }
@@ -229,7 +235,7 @@ function install() {
   fileDir = path.join(root, 'retail');
   diskSpace(root).then(function (d) { status.disk = d; });
   recover(root);
-  recoverData(root);
+  recoverDir(root, 'retail', dataSetOf);   // a whole data set, see 35-data.js
   if (syncState(root).buildReady) return Promise.resolve();
   var staged = path.join(root, 'staging', 'build');
   mkdirp(staged);
@@ -241,7 +247,7 @@ function install() {
   }).then(function () {
     checkRunning();
     writeAtomic(path.join(staged, '.complete'), Buffer.from(VERSION));
-    activate(root);
+    activateDir(root, 'build');
     syncState(root);
     status.progress = '';
     log('installed build ' + VERSION);

@@ -406,20 +406,25 @@ function buildVersionOf(dir) {
   return marker;
 }
 
-// An activation cut short leaves build.old/: keep build/ if it is whole, else put the old
-// one back. Leftover staging/ is always removed.
-function recover(root) {
-  var build = path.join(root, 'build'), old = path.join(root, 'build.old');
-  if (fs.existsSync(old)) {
-    if (buildVersionOf(build)) {
-      removeTree(old);
-      log('removed build.old');
-    } else {
-      removeTree(build);
-      fs.renameSync(old, build);
-      log('restored build.old');
-    }
+// <name>.old/ is left by an activation cut short (see activateDir): keep <name>/ if
+// isWhole(<name>/), else put the old one back.
+function recoverDir(root, name, isWhole) {
+  var dir = path.join(root, name), old = path.join(root, name + '.old');
+  if (!fs.existsSync(old)) return;
+  if (isWhole(dir)) {
+    removeTree(old);
+    log('removed ' + name + '.old');
+  } else {
+    removeTree(dir);
+    fs.renameSync(old, dir);
+    log('restored ' + name + '.old');
   }
+}
+
+// Undoes or completes a build activation cut short (build/ is kept if it is a whole build of
+// any version). Leftover staging/ is always removed.
+function recover(root) {
+  recoverDir(root, 'build', buildVersionOf);
   removeTree(path.join(root, 'staging'));
 }
 
@@ -464,13 +469,14 @@ function installLauncher(dir) {
   }, Promise.resolve());
 }
 
-// staging/build → build: (1) build → build.old, (2) staging/build → build, (3) remove
-// build.old.
-function activate(root) {
+// staging/<name> → <name> as a whole: (1) <name> → <name>.old, (2) staging/<name> → <name>,
+// (3) remove <name>.old, then staging/. recoverDir() completes or undoes a cut one at the
+// next start.
+function activateDir(root, name) {
   checkRunning();
-  var build = path.join(root, 'build'), old = path.join(root, 'build.old');
-  if (fs.existsSync(build)) fs.renameSync(build, old);
-  fs.renameSync(path.join(root, 'staging', 'build'), build);
+  var dir = path.join(root, name), old = path.join(root, name + '.old');
+  if (fs.existsSync(dir)) fs.renameSync(dir, old);
+  fs.renameSync(path.join(root, 'staging', name), dir);
   removeTree(old);
   removeTree(path.join(root, 'staging'));
 }
@@ -487,7 +493,7 @@ function install() {
   fileDir = path.join(root, 'retail');
   diskSpace(root).then(function (d) { status.disk = d; });
   recover(root);
-  recoverData(root);
+  recoverDir(root, 'retail', dataSetOf);   // a whole data set, see 35-data.js
   if (syncState(root).buildReady) return Promise.resolve();
   var staged = path.join(root, 'staging', 'build');
   mkdirp(staged);
@@ -499,7 +505,7 @@ function install() {
   }).then(function () {
     checkRunning();
     writeAtomic(path.join(staged, '.complete'), Buffer.from(VERSION));
-    activate(root);
+    activateDir(root, 'build');
     syncState(root);
     status.progress = '';
     log('installed build ' + VERSION);
@@ -513,7 +519,8 @@ function install() {
 // The game data set (spec §3.2): <DATA>/th08/retail/ holds th08.dat, thbgm.dat and
 // .complete, a JSON { version, files: [{ name, size, sha256 }] } written last into the
 // staged copy. A set is only ever activated whole: staging/retail → retail, with
-// retail.old while activating. state.json mirrors it as dataReady and files.
+// retail.old while activating (activateDir and recoverDir, 30-install.js). state.json
+// mirrors it as dataReady and files.
 var dataRoot = null;            // <DATA>/th08 once install() resolved it
 
 function isSize(n) { return typeof n === 'number' && n % 1 === 0 && n > 0 && n <= MAX_DAT_SIZE; }
@@ -544,21 +551,6 @@ function dataSetOf(dir) {
   try { marker = JSON.parse(readText(path.join(dir, '.complete'))); } catch (e) { marker = null; }
   if (!marker || !validFiles(marker.files) || !sizesMatch(dir, marker.files)) return null;
   return marker.files.map(function (f) { return { name: f.name, size: f.size, sha256: f.sha256 }; });
-}
-
-// An activation cut short leaves retail.old/: keep retail/ if it is a whole set, else put
-// the old one back. recover() already removed staging/ (and staging/retail with it).
-function recoverData(root) {
-  var retail = path.join(root, 'retail'), old = path.join(root, 'retail.old');
-  if (!fs.existsSync(old)) return;
-  if (dataSetOf(retail)) {
-    removeTree(old);
-    log('removed retail.old');
-  } else {
-    removeTree(retail);
-    fs.renameSync(old, retail);
-    log('restored retail.old');
-  }
 }
 
 // Composite readiness (spec §3.2), checked against the disk every time it is asked:
@@ -746,7 +738,7 @@ function fetchFile(job, url, f, entry, part) {
 // GET /manifest.json → free-space check → each file streamed into staging/retail/<name>.part,
 // SHA-256 hashed on the way, fsync'ed, checked against the manifest and renamed to <name>
 // (a failed file is fetched again whole, SETUP_TRIES times in all) → .complete →
-// activateData(). Nothing in retail/ changes until both files are verified. stopService()
+// activateDir(). Nothing in retail/ changes until both files are verified. stopService()
 // cancels a run: the request is aborted, the file closed, and staging/ is left for the next
 // service's recover() (it may already be that service's).
 var setupJob = null;            // the running copy: { cancelled, abort, closeFd }
@@ -791,17 +783,6 @@ function fetchVerified(job, base, query, f, entry, dir) {
   return attempt(1);
 }
 
-// staging/retail → retail as one set: (1) retail → retail.old, (2) staging/retail → retail,
-// (3) remove retail.old. recoverData() completes or undoes a cut one at the next start.
-function activateData(root) {
-  checkRunning();
-  var retail = path.join(root, 'retail'), old = path.join(root, 'retail.old');
-  if (fs.existsSync(retail)) fs.renameSync(retail, old);
-  fs.renameSync(path.join(root, 'staging', 'retail'), retail);
-  removeTree(old);
-  removeTree(path.join(root, 'staging'));
-}
-
 function runSetup(input) {
   var job = setupJob = { cancelled: false, abort: null, closeFd: null };
   var s = status.setup = { state: 'running', phase: 'manifest', from: input.ip + ':' + input.port,
@@ -838,7 +819,7 @@ function runSetup(input) {
     s.phase = 'activate';
     if (!sizesMatch(staged, files)) throw setupError('disk', 'a staged file does not have its manifest size on disk');
     writeAtomic(path.join(staged, '.complete'), Buffer.from(JSON.stringify({ version: VERSION, files: files })));
-    activateData(dataRoot);
+    activateDir(dataRoot, 'retail');
     syncState(dataRoot);
     s.phase = 'done';
     s.state = 'done';

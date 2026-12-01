@@ -2,7 +2,7 @@
 // GET /manifest.json → free-space check → each file streamed into staging/retail/<name>.part,
 // SHA-256 hashed on the way, fsync'ed, checked against the manifest and renamed to <name>
 // (a failed file is fetched again whole, SETUP_TRIES times in all) → .complete →
-// activateData(). Nothing in retail/ changes until both files are verified. stopService()
+// activateDir(). Nothing in retail/ changes until both files are verified. stopService()
 // cancels a run: the request is aborted, the file closed, and staging/ is left for the next
 // service's recover() (it may already be that service's).
 var setupJob = null;            // the running copy: { cancelled, abort, closeFd }
@@ -47,17 +47,6 @@ function fetchVerified(job, base, query, f, entry, dir) {
   return attempt(1);
 }
 
-// staging/retail → retail as one set: (1) retail → retail.old, (2) staging/retail → retail,
-// (3) remove retail.old. recoverData() completes or undoes a cut one at the next start.
-function activateData(root) {
-  checkRunning();
-  var retail = path.join(root, 'retail'), old = path.join(root, 'retail.old');
-  if (fs.existsSync(retail)) fs.renameSync(retail, old);
-  fs.renameSync(path.join(root, 'staging', 'retail'), retail);
-  removeTree(old);
-  removeTree(path.join(root, 'staging'));
-}
-
 function runSetup(input) {
   var job = setupJob = { cancelled: false, abort: null, closeFd: null };
   var s = status.setup = { state: 'running', phase: 'manifest', from: input.ip + ':' + input.port,
@@ -94,7 +83,7 @@ function runSetup(input) {
     s.phase = 'activate';
     if (!sizesMatch(staged, files)) throw setupError('disk', 'a staged file does not have its manifest size on disk');
     writeAtomic(path.join(staged, '.complete'), Buffer.from(JSON.stringify({ version: VERSION, files: files })));
-    activateData(dataRoot);
+    activateDir(dataRoot, 'retail');
     syncState(dataRoot);
     s.phase = 'done';
     s.state = 'done';
