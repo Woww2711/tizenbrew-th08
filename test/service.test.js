@@ -5,6 +5,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { loadService, tempDir, deadPort, VERSION, ROOT } = require('./harness');
 
+// The AudioWorklet processor source in launcher/audio.js: the one block of newer syntax.
+const EXCEPTION = /\/\/ ES5-EXCEPTION-BEGIN\n[\s\S]*?\/\/ ES5-EXCEPTION-END\n/g;
+
 test('package.json declares a TizenBrew app module with a service', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.packageType, 'app');
@@ -24,13 +27,24 @@ test('service.js loads in a TizenBrew-like sandbox and reports its version', asy
 
 test('code that runs on the TV uses ES5 syntax', () => {
   const files = fs.readdirSync(path.join(ROOT, 'src', 'service')).map((f) => path.join('src', 'service', f))
-    .concat(['launcher/remote-file.js', 'launcher/saves.js', 'launcher/input.js', 'launcher/game.js',
+    .concat(['launcher/remote-file.js', 'launcher/saves.js', 'launcher/input.js', 'launcher/audio.js', 'launcher/game.js',
       'launcher/launcher.html', 'app/index.html'])
     .filter((f) => fs.existsSync(path.join(ROOT, f)));
   for (const f of files) {
-    const code = fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/\/\/.*$/gm, '');
+    const code = fs.readFileSync(path.join(ROOT, f), 'utf8').replace(EXCEPTION, '').replace(/\/\/.*$/gm, '');
     assert.doesNotMatch(code, /=>|\blet\s|\bconst\s|`|\?\.|\bclass\s/, f);
   }
+});
+
+test('the only code exempt from ES5 is the AudioWorklet processor source in audio.js', () => {
+  for (const f of ['launcher/remote-file.js', 'launcher/saves.js', 'launcher/input.js', 'launcher/game.js',
+    'launcher/launcher.html', 'app/index.html']) {
+    assert.doesNotMatch(fs.readFileSync(path.join(ROOT, f), 'utf8'), /ES5-EXCEPTION/, f);
+  }
+  const blocks = fs.readFileSync(path.join(ROOT, 'launcher/audio.js'), 'utf8').match(EXCEPTION);
+  assert.equal(blocks.length, 1);
+  assert.match(blocks[0], /\n {2}var PROCESSOR_SOURCE = /);
+  assert.equal(blocks[0].match(/^ {2}var /gm).length, 1, 'one declaration: the source string');
 });
 
 test('the pages expect the version in package.json', () => {
