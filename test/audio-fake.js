@@ -11,7 +11,7 @@ function loadProcessor() {
 }
 
 // opts: { choice, ctxState, channels (SDL's, default 2), nodeThrows, resumeFails (how many times),
-//         addModule(url) → promise, handler(e, state, audio) (more SDL work, may throw) }
+//         addModule(url) → promise, suspend(ctx) / resume(ctx) → promise (replace the defaults), handler(e, state, audio) (more SDL work, may throw) }
 function rig(opts = {}) {
   const log = [];
   // sdlCalls: SDL's handler, from anywhere; spCalls: from SDL's ScriptProcessor (event fromSp).
@@ -29,9 +29,15 @@ function rig(opts = {}) {
     createGain() {
       return node('gain', { gain: { value: 1, setValueAtTime(v) { log.push('gain ' + v); }, linearRampToValueAtTime(v, t) { log.push('gain → ' + v + ' by ' + (t - 1).toFixed(2)); } } });
     },
-    suspend() { log.push('suspend'); ctx.state = 'suspended'; return Promise.resolve(); },
+    suspend() {
+      log.push('suspend');
+      if (opts.suspend) return opts.suspend(ctx);
+      ctx.state = 'suspended';
+      return Promise.resolve();
+    },
     resume() {
       log.push('resume');
+      if (opts.resume) return opts.resume(ctx);
       if (resumeFails > 0) { resumeFails--; return Promise.reject(new Error('InvalidStateError')); }
       ctx.state = 'running';
       return Promise.resolve();

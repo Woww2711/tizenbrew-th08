@@ -15,14 +15,17 @@ async function attached(opts) {
 }
 
 test('a throw because the runtime failed: everything stops, SDL is never called again', async () => {
-  const r = await attached({ handler(e, st) { if (st.failed) throw new Error('RuntimeError: Aborted'); } });
-  r.state.failed = true;
+  const r = await attached({ handler(e, st) { if (st.armed) { st.failed = true; throw new Error('RuntimeError: Aborted'); } } });
+  r.log.length = 0;
+  r.state.armed = true;
   r.audioRuns(40);
   r.pump();
   assert.deepEqual(r.fallbacks, [], 'no fallback to a dead runtime');
   assert.equal(r.audio.mode(), 'off');
   assert.equal(r.sp.onaudioprocess, null);
-  assert.ok(r.log.includes('sp unplugged'));
+  assert.ok(r.log.includes('sp unplugged'), 'SDL\'s ScriptProcessor unplugged by the abort itself');
+  assert.ok(r.log.includes('worklet unplugged') && r.log.includes('gain unplugged'));
+  assert.ok(!r.log.includes('sp→speakers'), 'no way back to SDL');
   const calls = r.state.sdlCalls;
   r.pump(5); r.audioRuns(200);
   await r.audio.setMode('sp'); await r.audio.setMode('worklet'); await r.audio.shown();
@@ -32,10 +35,22 @@ test('a throw because the runtime failed: everything stops, SDL is never called 
   assert.equal(r.sp.onaudioprocess, null);
 });
 
-test('runtimeFailed() from onAbort in the middle of a pump: no fallback, nothing more', async () => {
-  const r = await attached({ handler(e, st, audio) { if (st.failed) { audio.runtimeFailed(); throw new Error('Aborted'); } } });
-  r.audioRuns(40);
+test('the pump asks host.failed() before every SDL call', async () => {
+  const r = await attached();
+  const calls = r.state.sdlCalls;
   r.state.failed = true;
+  r.audioRuns(40);
+  r.pump();
+  assert.equal(r.state.sdlCalls, calls, 'SDL was not called');
+  assert.equal(r.audio.mode(), 'off');
+  assert.deepEqual(r.fallbacks, []);
+  assert.equal(r.sp.onaudioprocess, null);
+});
+
+test('runtimeFailed() from onAbort in the middle of a pump: no fallback, nothing more', async () => {
+  const r = await attached({ handler(e, st, audio) { if (st.armed) { st.failed = true; audio.runtimeFailed(); throw new Error('Aborted'); } } });
+  r.audioRuns(40);
+  r.state.armed = true;                               // the abort happens inside SDL's handler
   r.pump();
   assert.deepEqual(r.fallbacks, []);
   assert.equal(r.audio.mode(), 'off');
@@ -167,4 +182,25 @@ test('no attach before SDL has its ScriptProcessor and a running context; SDL\'s
   const sp = rig({ choice: 'sp' });
   sp.audio.ready(); await sp.settle();
   assert.deepEqual(sp.log.filter((l) => l !== 'handler (sp)'), [], 'choice sp: SDL\'s path stays');
+});
+
+test('a hide and a show while addModule is pending: the stale continuation does nothing and holds nothing', async () => {
+  let release;
+  const r = rig({ addModule: () => new Promise((res) => { release = res; }) });
+  r.audio.ready();
+  await r.settle();
+  let hDone = false, sDone = false;
+  r.state.visible = false;
+  const h = r.audio.hidden().then(() => { hDone = true; });
+  r.state.visible = true;                               // wanted() is true again when addModule settles
+  const s = r.audio.shown().then(() => { sDone = true; });
+  release();
+  await new Promise((res) => setTimeout(res, 0));
+  await new Promise((res) => setTimeout(res, 0));
+  assert.ok(hDone && sDone, 'the stale attach did not install a probe and hold the queue');
+  await h; await s;
+  await r.settle(); await r.settle();
+  assert.equal(r.worklets.length, 1);
+  assert.equal(r.log.filter((l) => l === 'addModule').length, 1);
+  assert.equal(r.audio.mode(), 'worklet');
 });

@@ -11,6 +11,7 @@ var TH08Audio = (function () {
   var MASK = RING - 1;
   var TARGET = 4096;             // frames kept queued (~93 ms at 44.1 kHz)
   var PUMP_MS = 20;
+  var MODULE_MS = 5000, SUSPEND_MS = 2000, RESUME_MS = 2000;   // a promise that never settles frees the queue after this
   var FADE_S = 0.05;
   var NAME = 'th08-sdl-output';
   var KEY = 'th08.audio';        // localStorage: 'sp' = SDL's ScriptProcessor, anything else = worklet
@@ -119,7 +120,9 @@ var TH08Audio = (function () {
     var choice = host.choice === 'sp' ? 'sp' : 'worklet';
     var active = 'sp';           // who calls SDL's handler: 'sp' (its ScriptProcessor), 'worklet', 'off'
     var broken = null;           // why the worklet fell back: no new attempt until the menu asks
-    var gen = 0, queue = Promise.resolve(), attachQueued = false, resumeQueued = false;
+    var gen = 0, queue = Promise.resolve(), attachQueued = false, resumeQueued = false, restartQueued = false;
+    var probe = null;            // { node, handler, look, timer, reject }: a channel probe in flight
+    var resuming = null;         // the AudioContext whose resume() has not settled yet
     var bridge = null;           // the worklet path while active === 'worklet'
     var suspended = null;        // the AudioContext hidden() suspended: only that one is resumed, and
                                  // it stays ours until resume() succeeded
@@ -132,6 +135,24 @@ var TH08Audio = (function () {
     // calls: SDL's handler called by the pump; spCalls: SDL's ScriptProcessor callbacks that
     // came while the worklet played (they go to a stub, never to SDL).
     function newStats() { return { calls: 0, spCalls: 0, handlerMs: 0, handlerMaxMs: 0, pumps: 0, maxPushGapMs: 0, last: 0 }; }
+    // Every change of plan: older attaches see another generation, and a probe waiting for
+    // SDL's callback is dropped (it would hold the queue for 2 s).
+    function bump() { gen++; cancelProbe(); }
+    function cancelProbe() {
+      if (!probe) return;
+      var q = probe;
+      probe = null;
+      env.clearTimeout(q.timer);
+      if (q.node.onaudioprocess === q.look) q.node.onaudioprocess = q.handler;
+      q.reject(new Error('probe cancelled'));
+    }
+    // The answer of a promise or a timeout, whichever comes first. The promise is not cancelled.
+    function timed(p, ms) {
+      return new Promise(function (resolve, reject) {
+        var t = env.setTimeout(function () { reject(new Error('timed out after ' + (ms / 1000) + ' s')); }, ms);
+        p.then(function (v) { env.clearTimeout(t); resolve(v); }, function (e) { env.clearTimeout(t); reject(e); });
+      });
+    }
     function setActive(m) { if (active !== m) { active = m; onMode(m); } }
     function enqueue(op) {
       queue = queue.then(op).then(null, function (e) { host.report('audio-error', 'error', msg(e)); });
@@ -159,20 +180,21 @@ var TH08Audio = (function () {
     function channelsOf(node) {
       if (probed && probed.node === node) return Promise.resolve(probed.channels);
       return new Promise(function (resolve, reject) {
-        var handler = node.onaudioprocess, timer = 0;
+        var handler = node.onaudioprocess;
         if (typeof handler !== 'function') { reject(new Error('SDL has no audio handler')); return; }
         function look(e) {
           if (node.onaudioprocess === look) node.onaudioprocess = handler;
-          env.clearTimeout(timer);
+          if (probe && probe.look === look) { env.clearTimeout(probe.timer); probe = null; }
           probed = { node: node, channels: e.outputBuffer.numberOfChannels };
           resolve(probed.channels);
           return handler.call(this, e);
         }
         node.onaudioprocess = look;
-        timer = env.setTimeout(function () {
+        probe = { node: node, handler: handler, look: look, reject: reject, timer: env.setTimeout(function () {
+          probe = null;
           if (node.onaudioprocess === look) node.onaudioprocess = handler;
           reject(new Error('no ScriptProcessor callback within 2 s'));
-        }, 2000);
+        }, 2000) };
       });
     }
 
@@ -184,6 +206,18 @@ var TH08Audio = (function () {
         shown().then(function () { resumeQueued = false; });
         return;
       }
+      var b = bridge;
+      if (b && !b.timer && !suspended && !restartQueued && host.visible() && b.ctx.state === 'running') {
+        // Someone else resumed a context that was suspended (or never ran) when the pump stopped.
+        restartQueued = true;
+        var my = gen;
+        enqueue(function () {
+          restartQueued = false;
+          if (bridge !== b || my !== gen || b.timer || suspended || !host.visible() || b.ctx.state !== 'running') return;
+          if (fill(b)) startPump(b);
+        });
+        return;
+      }
       var p = parts();
       if (attachQueued || !wanted() || !p || p.ctx.state !== 'running') return;
       attachQueued = true;
@@ -193,15 +227,23 @@ var TH08Audio = (function () {
       attachQueued = false;
       var my = gen, p = parts();
       if (!wanted() || !p || p.ctx.state !== 'running') return;
-      return Promise.resolve().then(function () { return loadModule(p.ctx); }).then(function () {
-        return channelsOf(p.node);
-      }, function (e) { throw new Error('addModule: ' + msg(e)); }).then(function (channels) {
+      // Still the attach this was started for: same plan, same SDL context and node.
+      function current() {
         var now = parts();
-        if (my !== gen || !wanted() || !now || now.ctx !== p.ctx || now.node !== p.node || p.ctx.state !== 'running') return;
+        return my === gen && wanted() && !!now && now.ctx === p.ctx && now.node === p.node;
+      }
+      return Promise.resolve().then(function () { return timed(loadModule(p.ctx), MODULE_MS); }).then(function () {
+        if (!current()) return null;               // an old attach: nothing to install, nothing to report
+        return channelsOf(p.node);
+      }, function (e) {
+        if (!current()) return null;
+        throw new Error('addModule: ' + msg(e));
+      }).then(function (channels) {
+        if (channels === null || !current() || p.ctx.state !== 'running') return;
         if (channels !== 2) { fallBack(null, 'SDL plays ' + channels + ' channel(s), the worklet path takes 2'); return; }
         switchOn(p);
       }, function (e) {
-        if (my === gen && wanted()) fallBack(null, msg(e));   // SDL's ScriptProcessor never stopped
+        if (current()) fallBack(null, msg(e));     // SDL's ScriptProcessor never stopped
       });
     }
     function stopSilenceTimer(sdl) {
@@ -257,6 +299,7 @@ var TH08Audio = (function () {
     function fill(b) {
       var I = b.I, w = Atomics.load(I, S.WRITE), n = pumpCalls(queued(w, Atomics.load(I, S.READ)), TARGET, RING);
       for (var i = 0; i < n; i++) {
+        if (host.failed()) { runtimeFailed(); return false; }
         chL.fill(0);                               // SDL writes nothing once its audio is closed
         chR.fill(0);
         var t0 = env.now();
@@ -318,7 +361,7 @@ var TH08Audio = (function () {
     }
     // b: the bridge to undo (null when SDL's ScriptProcessor never stopped).
     function fallBack(b, reason) {
-      gen++;
+      bump();
       broken = reason;
       if (b) switchOff(b);
       host.report('audio-path', 'warn', 'ScriptProcessor again: ' + reason);
@@ -329,7 +372,7 @@ var TH08Audio = (function () {
     // silence timer. Nothing plays again.
     function runtimeFailed() {
       if (active === 'off') return;
-      gen++;
+      bump();
       var b = bridge, sdl = host.sdl(), node = sdl && sdl.audio && sdl.audio.scriptProcessorNode;
       if (b) unplug(b);
       stopSilenceTimer(sdl);
@@ -343,16 +386,38 @@ var TH08Audio = (function () {
     // Hidden: pump stopped; a running context is suspended (and remembered); once it is,
     // nothing reads the rings and the old frames are dropped.
     function hidden() {
-      gen++;
+      bump();
       return enqueue(function () {
         var b = bridge;
         if (!b || host.visible()) return;
         stopPump(b);
         if (b.ctx.state !== 'running') { emptyRing(b); return; }
-        return b.ctx.suspend().then(function () {
-          suspended = b.ctx;
-          if (bridge === b && !b.timer) emptyRing(b);
-        }, function (e) { host.report('audio-path', 'warn', 'suspend failed: ' + msg(e)); });
+        var ctx = b.ctx, p = ctx.suspend();
+        return new Promise(function (resolve) {
+          var late = false, t = env.setTimeout(function () {
+            // Not known to be suspended: the ring stays (the context may still play it), the
+            // context is not ours yet. If the suspend lands later, owned() takes over.
+            late = true;
+            host.report('audio-path', 'warn', 'suspend timed out');
+            resolve();
+          }, SUSPEND_MS);
+          p.then(function () {
+            env.clearTimeout(t);
+            suspended = ctx;
+            if (!late) {
+              if (bridge === b && !b.timer) emptyRing(b);
+            } else if (host.visible()) {
+              shown();                             // the page is back: prefill, resume, pump
+            } else if (bridge === b && !b.timer) {
+              emptyRing(b);
+            }
+            resolve();
+          }, function (e) {
+            env.clearTimeout(t);
+            host.report('audio-path', 'warn', 'suspend failed: ' + msg(e));
+            resolve();
+          });
+        });
       });
     }
     function emptyRing(b) { Atomics.store(b.I, S.WRITE, Atomics.load(b.I, S.READ)); }
@@ -360,7 +425,7 @@ var TH08Audio = (function () {
     // context runs. A failed resume keeps the context ours and the pump off; the next shown()
     // or ready() (every second from the launcher) tries again.
     function shown() {
-      gen++;
+      bump();
       return enqueue(function () {
         if (!host.visible() || active === 'off') return;
         var b = bridge;
@@ -371,10 +436,25 @@ var TH08Audio = (function () {
           ready();
         }
         if (!ctx) { go(); return; }
-        return ctx.resume().then(function () {
+        if (resuming === ctx) return;              // the earlier resume() has not settled: ready() looks again
+        resuming = ctx;
+        var p = ctx.resume(), late = false;
+        p.then(function () {
+          resuming = null;
           if (suspended === ctx) suspended = null;
-          go();
-        }, function (e) { host.report('audio-path', 'warn', 'resume failed: ' + msg(e)); });
+          if (late) ready();                       // resumed after its timeout: restart the pump
+        }, function (e) {
+          resuming = null;
+          host.report('audio-path', 'warn', 'resume failed: ' + msg(e));
+        });
+        return new Promise(function (resolve) {
+          var t = env.setTimeout(function () {
+            late = true;
+            host.report('audio-path', 'warn', 'resume timed out');
+            resolve();
+          }, RESUME_MS);
+          p.then(function () { env.clearTimeout(t); go(); resolve(); }, function () { env.clearTimeout(t); resolve(); });
+        });
       });
     }
 
@@ -382,7 +462,7 @@ var TH08Audio = (function () {
     function setMode(m) {
       choice = m === 'sp' ? 'sp' : 'worklet';
       broken = null;
-      gen++;
+      bump();
       return enqueue(function () {
         if (choice === 'sp' && bridge) {
           switchOff(bridge);
