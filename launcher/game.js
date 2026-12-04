@@ -71,7 +71,7 @@ var TH08Game = (function () {
 
   // One banner line, several sources: set(source, kind, text) / clear(source); render(top)
   // gets the most important one (PRIORITY order) or null. A source only clears its own.
-  var PRIORITY = ['fatal', 'saves', 'audio', 'music', 'pad'];
+  var PRIORITY = ['fatal', 'saves', 'audio', 'audio-fallback', 'music', 'pad'];
   function createBanners(render) {
     var shown = {};
     function update() {
@@ -117,9 +117,30 @@ var TH08Game = (function () {
     return 'Âm thanh dùng đường cũ (có thể rè). AudioWorklet không chạy được: ' + r;
   }
 
+  // The audio banners: 'audio' is the "press OK" prompt, 'audio-fallback' the yellow bar after
+  // a worklet failure. Separate sources: ending the prompt never removes the fallback bar, and
+  // the fallback reason has its own /report kind (audio-path's 10 s limit must not eat it).
+  function audioNotices(banners, report) {
+    var prompting = false;
+    return {
+      prompt: function (failed) {
+        if (failed) return;
+        prompting = true;
+        banners.set('audio', 'warn', 'Âm thanh chưa bật — bấm OK trên remote.');
+      },
+      running: function () { prompting = false; banners.clear('audio'); },
+      prompting: function () { return prompting; },
+      onFallback: function (reason) {
+        banners.set('audio-fallback', 'warn', fallbackText(reason));
+        report('audio-fallback', 'warn', String(reason));
+      },
+      chose: function () { banners.clear('audio-fallback'); }
+    };
+  }
+
   return { createReporter: createReporter, startCheck: startCheck, stallWatch: stallWatch, fpsMeter: fpsMeter,
     createBanners: createBanners, padAction: padAction, audioLine: audioLine, audioMenuLabel: audioMenuLabel,
-    fallbackText: fallbackText };
+    fallbackText: fallbackText, audioNotices: audioNotices };
 })();
 
 if (typeof module === 'object' && module.exports) module.exports = TH08Game;
@@ -134,7 +155,7 @@ var Module = typeof document === 'undefined' ? null : (function () {
   var input = TH08Input.create(function (vk, on) { if (phase !== 'failed') Module._th08_web_set_key_state(vk, on); });
   var lines = [];                // the runtime's last output lines, sent with errors
   var stats = { reads: 0, readErrors: 0, readMaxMs: 0, readMs: 0, fps: [] };
-  var readBroken = false, audioPrompt = false, padStart = false, showStats = false, padWarned = false;
+  var readBroken = false, padStart = false, showStats = false, padWarned = false;
   var menu = null;               // null, or { items, at, confirm } while the launcher menu is open
 
   // Fire and forget, 3 s at most.
@@ -156,12 +177,13 @@ var Module = typeof document === 'undefined' ? null : (function () {
   // worklet failure). The menu's choice is kept in localStorage; storage that fails only
   // forgets it.
   function storage() { return window.localStorage; }
+  var notices = TH08Game.audioNotices(banners, function (kind, level, message) { report(kind, level, message); });
   var audio = TH08Audio.create(TH08Audio.browserEnv(), {
     sdl: function () { return Module.SDL2; },
     failed: function () { return phase === 'failed'; },
     visible: function () { return document.visibilityState === 'visible'; },
     choice: TH08Audio.readChoice(storage),
-    onFallback: function (reason) { banners.set('audio', 'warn', TH08Game.fallbackText(reason)); },
+    onFallback: function (reason) { notices.onFallback(reason); },
     onModeChange: function () { if (menu && !menu.confirm) drawMenu(); },   // the label names what plays
     report: function (kind, level, message, data) { report(kind, level, message, data); }
   });
@@ -317,6 +339,7 @@ var Module = typeof document === 'undefined' ? null : (function () {
   function watchAudio(t0) {
     var sdl = Module.SDL2;
     var ctx = sdl && sdl.audioContext;
+    if (phase === 'failed') return;                 // the runtime is gone: no prompt
     if (!ctx) {
       if (Date.now() - t0 < 15000) setTimeout(function () { watchAudio(t0); }, 200);
       else report('audio', 'warn', 'SDL created no AudioContext within 15 s');
@@ -329,9 +352,9 @@ var Module = typeof document === 'undefined' ? null : (function () {
     }
     ctx.resume();
     setTimeout(function () {
+      if (phase === 'failed') return;
       if (ctx.state === 'running') { report('audio', 'info', 'AudioContext resumed', { rate: ctx.sampleRate }); audio.ready(); return; }
-      audioPrompt = true;
-      banners.set('audio', 'warn', 'Âm thanh chưa bật — bấm OK trên remote.');
+      notices.prompt(phase === 'failed');
       report('audio', 'warn', 'AudioContext ' + ctx.state + ' after resume()', { padStart: padStart });
     }, 1000);
   }
@@ -339,8 +362,7 @@ var Module = typeof document === 'undefined' ? null : (function () {
     var ctx = Module.SDL2.audioContext;
     ctx.resume().then(function () {
       if (ctx.state !== 'running') return;
-      audioPrompt = false;
-      banners.clear('audio');
+      notices.running();
       report('audio', 'info', 'AudioContext running after OK');
       audio.ready();
     });
@@ -361,6 +383,10 @@ var Module = typeof document === 'undefined' ? null : (function () {
     if (showStats && f !== null) {
       $('fps').textContent = Math.round(f) + ' fps · ' + TH08Game.audioLine(audio.stats(false)) +
         ' · đọc nhạc lỗi ' + stats.readErrors + ', chậm nhất ' + stats.readMaxMs + ' ms (trong phút này)';
+    }
+    if (notices.prompting() && Module.SDL2 && Module.SDL2.audioContext && Module.SDL2.audioContext.state === 'running') {
+      notices.running();                         // SDL resumed on its own: the prompt is stale
+      report('audio', 'info', 'AudioContext running without OK');
     }
     if (phase === 'running') audio.ready();      // attaches once SDL has opened its audio
     if (ticks % 2 === 0) tracker.checkConfig();
@@ -437,7 +463,7 @@ var Module = typeof document === 'undefined' ? null : (function () {
   function switchAudio() {
     var next = audio.mode() === 'worklet' ? 'sp' : 'worklet';
     var kept = TH08Audio.writeChoice(storage, next);
-    if (!audioPrompt) banners.clear('audio');
+    notices.chose();                              // only the fallback bar; the OK prompt stays
     audio.setMode(next);                          // the label follows through onModeChange
     toast(next === 'sp' ? 'Âm thanh: đường cũ (SP)' : 'Âm thanh: AudioWorklet');
     report('audio-choice', 'info', next, { kept: kept });
@@ -483,7 +509,7 @@ var Module = typeof document === 'undefined' ? null : (function () {
       }
       return;
     }
-    if (audioPrompt && e.keyCode === TH08Input.OK) { e.preventDefault(); input.block(e); resumeAudio(); return; }
+    if (notices.prompting() && e.keyCode === TH08Input.OK) { e.preventDefault(); input.block(e); resumeAudio(); return; }
     var c = input.keydown(e);
     if (!c) return;
     e.preventDefault();

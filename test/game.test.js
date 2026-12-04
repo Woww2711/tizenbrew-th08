@@ -96,6 +96,54 @@ test('the menu names the path that plays; the fallback bar gives a short reason'
   assert.equal(long, 'Âm thanh dùng đường cũ (có thể rè). AudioWorklet không chạy được: addModule: ' + 'x'.repeat(48) + '…');
 });
 
+function noticeRig() {
+  const shown = {}, sent = [];
+  let now = 0;
+  const post = (b) => sent.push(b);
+  const rep = TH08Game.createReporter(post, () => now, 10000);
+  const banners = TH08Game.createBanners((top) => { shown.top = top; });
+  const notices = TH08Game.audioNotices(banners, rep);
+  return { banners, notices, shown, sent, rep, tick: (ms) => { now += ms; } };
+}
+
+test('a fallback reason reaches /report even right after the attach report (own rate-limit key)', () => {
+  const r = noticeRig();
+  r.rep('audio-path', 'info', 'AudioWorklet on');
+  r.tick(2000);
+  r.notices.onFallback('processorerror');
+  assert.ok(r.sent.some((b) => b.kind === 'audio-fallback' && b.message === 'processorerror'));
+  assert.match(r.shown.top.text, /processorerror$/);
+});
+
+test('the OK prompt ends when the context runs; the fallback bar then survives the next OK', () => {
+  const r = noticeRig();
+  r.notices.prompt(false);
+  assert.equal(r.notices.prompting(), true);
+  assert.match(r.shown.top.text, /bấm OK/);
+  r.notices.running();                              // SDL resumed on its own
+  assert.equal(r.notices.prompting(), false);
+  assert.equal(r.shown.top, null);
+  r.notices.onFallback('x');
+  assert.equal(r.notices.prompting(), false);       // the next OK goes to the game, not the prompt
+  assert.equal(r.banners.has('audio-fallback'), true);
+  assert.match(r.shown.top.text, /^Âm thanh dùng đường cũ/);
+  r.notices.running();
+  assert.equal(r.banners.has('audio-fallback'), true);
+  r.notices.chose();                                // a menu choice clears only the fallback bar
+  assert.equal(r.shown.top, null);
+});
+
+test('a menu choice leaves the OK prompt alone; after an abort no prompt is shown', () => {
+  const r = noticeRig();
+  r.notices.prompt(false);
+  r.notices.chose();
+  assert.equal(r.notices.prompting(), true);
+  const q = noticeRig();
+  q.notices.prompt(true);
+  assert.equal(q.notices.prompting(), false);
+  assert.equal(q.shown.top, undefined);
+});
+
 test('after an abort (failed) the pad A reloads; other phases keep ignoring it', () => {
   const info = (pressed) => ({ pressed, menu: false });
   assert.deepEqual(TH08Game.padAction('failed', false, info(['a']), true), { reload: true });
