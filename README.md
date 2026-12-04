@@ -80,6 +80,9 @@ sound is cut over without a fade-out).
 the AudioWorklet could not start or failed (the short reason follows), and SDL's
 ScriptProcessor plays again for this session; choosing AudioWorklet in the menu tries again.
 The AudioWorklet path takes stereo only; th08-web opens stereo.
+- A yellow **"Âm thanh chưa chạy lại được — thoát rồi mở lại game."** bar means the sound did
+not start again after the TV came back to the game (the TV did not resume it within 2 s, or
+refused); it goes away by itself if the sound starts later. Otherwise exit and open the game again.
 - **"Hiện/Ẩn số đo"** shows, for the current minute: `thiếu N đợt (M mẫu)` — how many times the
 queue ran short (a run of consecutive 128-frame blocks that lacked data, fully or partly,
 counts once) and how many frames were played as silence; `dài nhất` — the longest such run, in
@@ -134,7 +137,7 @@ Windows prompt for Windows PowerShell, or an Allow rule for TCP 8765 from the TV
 
 ## Develop
 
-Node 24, no dependencies. `service.js` is generated from `src/service/*.js`.
+Node 26, no dependencies. `service.js` is generated from `src/service/*.js`.
 
     npm test                     # build service.js and run the tests
 
