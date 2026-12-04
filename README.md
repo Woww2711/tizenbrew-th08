@@ -3,7 +3,8 @@
 TizenBrew app module for running [th08-web](https://github.com/N0zoM1z0/th08-web)
 (Touhou 8, WebAssembly) on Samsung Tizen TVs, with your own Touhou 8 data files.
 
-Version 0.0.4 runs the game. It copies your `th08.dat` and `thbgm.dat` once from a Windows PC
+Version 0.0.5 plays the game's music and sound effects through an AudioWorklet (see Sound);
+0.0.4 brought the game itself. The module copies your `th08.dat` and `thbgm.dat` once from a Windows PC
 to the TV, verifies them (size and SHA-256) and keeps them in the module's data directory. The
 launcher at `<data>/th08/build/launcher.html` then starts th08-web v0.1.0 with them: the game
 data is read into memory, the music is read piece by piece through the module's service.
@@ -24,7 +25,7 @@ Replace `192.168.1.10` with your PC's LAN IP (`ipconfig` shows it);
 `?t=<token>`. Windows Firewall must let the TV in (see below). Stop it
 with Ctrl+C once the TV is done.
 
-**TV:** in TizenBrew's module manager add `gh/Woww2711/tizenbrew-th08@0.0.4`, then open
+**TV:** in TizenBrew's module manager add `gh/Woww2711/tizenbrew-th08@0.0.5`, then open
 "Touhou 8 (TH08 Web)". The first start downloads the pinned th08-web build (~1.6 MB). Without
 game data the page shows a form: enter the PC's IP, port and token with the remote (▲▼ move,
 OK types), then Bắt đầu. When both files are copied the launcher opens; from then on the PC is
@@ -46,9 +47,10 @@ page asks "Âm thanh chưa bật — bấm OK trên remote" if the sound is stil
 
 Keys from all sources are combined (holding Shift and LB, then letting go of one, keeps focus).
 After the page loses focus or is hidden, or the pad is unplugged, the pad is ignored until all
-its buttons are up and the stick is centred. The launcher menu shows the frame rate, late
-audio callbacks and music read times on screen, and has "Thử dừng service" (stops the
-service on purpose, to check that a dead service shows a warning and the game does not hang).
+its buttons are up and the stick is centred. The launcher menu shows the frame rate, the
+sound's numbers and music read times on screen, switches the sound path (see Sound), and has
+"Thử dừng service" (stops the service on purpose, to check that a dead service shows a
+warning and the game does not hang).
 
 The game saves (score, replays, settings) a second after it has written them; "Đã lưu" shows
 when the TV's storage has them. A yellow bar means the music cannot be read from the service
@@ -56,6 +58,32 @@ when the TV's storage has them. A yellow bar means the music cannot be read from
 this session or the game itself failed. To leave, use the TV's Home key. "Quit" on the title
 screen ends th08-web's loop: after 15 s without a new frame the page says so; OK or A starts
 the game again.
+
+## Sound
+
+th08-web's SDL plays audio through a ScriptProcessor, which crackles on the TV whatever its
+buffer size. Since 0.0.5 the launcher calls SDL's own audio callback from a 20 ms timer,
+keeps about 93 ms (4096 frames) queued in two shared ring buffers and plays them from an
+AudioWorklet. When the page is hidden (Home, standby) the sound is paused and the queue
+dropped; it is refilled before the sound resumes.
+
+- **Menu → "Âm thanh: AudioWorklet / đường cũ (SP)"** names the path that plays and switches
+  to the other one live; the choice is kept for the next start (if the browser storage works;
+  otherwise the AudioWorklet comes back). Use it to compare by ear. A switch may click once
+  (the sound is cut over without a fade-out).
+- A yellow **"Âm thanh dùng đường cũ (có thể rè). AudioWorklet không chạy được: …"** bar means
+  the AudioWorklet could not start or failed (the short reason follows), and SDL's
+  ScriptProcessor plays again for this session; choosing AudioWorklet in the menu tries again.
+  The AudioWorklet path takes stereo only; th08-web opens stereo.
+- **"Hiện số đo"** shows, for the current minute: `thiếu N đợt (M mẫu)` — how many times the
+  queue ran short (a run of consecutive 128-frame blocks that lacked data, fully or partly,
+  counts once) and how many frames
+  were played as silence; `dài nhất` — the longest such run, in blocks; `đệm thấp nhất` — the
+  fewest frames that were queued. With the old path it shows `âm thanh: đường cũ (SP)`.
+
+What to report about the sound: which path, whether music and sound effects are clean, the
+`thiếu … đợt` and `đệm thấp nhất` numbers at the moments it crackles, and whether sound
+effects feel late.
 
 ## If the TV cannot reach the PC (firewall)
 
