@@ -4,13 +4,13 @@ TizenBrew app module for running [th08-web](https://github.com/N0zoM1z0/th08-web
 (Touhou 8, WebAssembly) on Samsung Tizen TVs, with your own Touhou 8 data files.
 
 Version 0.0.5 plays the game's music and sound effects through an AudioWorklet (see Sound);
-0.0.4 brought the game itself. The module copies your `th08.dat` and `thbgm.dat` once from a Windows PC
-to the TV, verifies them (size and SHA-256) and keeps them in the module's data directory. The
-launcher at `<data>/th08/build/launcher.html` then starts th08-web v0.1.0 with them: the game
-data is read into memory, the music is read piece by piece through the module's service.
-Scores, replays and settings are kept in the browser storage of the TV (IndexedDB). Play with
-a gamepad (standard mapping), a keyboard, or the remote for menus. This repository contains
-no game data and never will.
+0.0.4 brought the game itself. The module copies your `th08.dat` and `thbgm.dat` once from a
+Windows PC to the TV, verifies them (size and SHA-256) and keeps them in the module's data
+directory. The launcher at `<data>/th08/build/launcher.html` then starts th08-web v0.1.0 with
+them: the game data is read into memory, the music is read piece by piece through the module's
+service. Scores, replays and settings are kept in the browser storage of the TV (IndexedDB).
+Play with a gamepad (standard mapping), a keyboard, or the remote for menus. This repository
+contains no game data and never will.
 
 ## Use
 
@@ -53,37 +53,41 @@ sound's numbers and music read times on screen, switches the sound path (see Sou
 warning and the game does not hang).
 
 The game saves (score, replays, settings) a second after it has written them; "Đã lưu" shows
-when the TV's storage has them. A yellow bar means the music cannot be read from the service
-(the game keeps running; it clears when reads work again); a red bar means saving stopped for
-this session or the game itself failed. To leave, use the TV's Home key. "Quit" on the title
-screen ends th08-web's loop: after 15 s without a new frame the page says so; OK or A starts
-the game again.
+when the TV's storage has them. A yellow bar that starts "Không đọc được nhạc nền qua service"
+means the music cannot be read from the service (the game keeps running; it clears when reads
+work again); a red bar means saving stopped for this session or the game itself failed. To
+leave, use the TV's Home key. "Quit" on the title screen ends th08-web's loop: after 15 s
+without a new frame the page says so; OK or A starts the game again.
 
 ## Sound
 
 th08-web's SDL plays audio through a ScriptProcessor, which crackles on the TV whatever its
-buffer size. Since 0.0.5 the launcher calls SDL's own audio callback from a 20 ms timer,
-keeps about 93 ms (4096 frames) queued in two shared ring buffers and plays them from an
-AudioWorklet. When the page is hidden (Home, standby) the sound is paused and the queue
-dropped; it is refilled before the sound resumes.
+buffer size. Since 0.0.5 the launcher calls SDL's own audio callback from a 20 ms timer, keeps
+about 93 ms (4096 frames) queued in two shared ring buffers and plays them from an
+AudioWorklet. When the page is hidden (Home, standby) on the AudioWorklet path, the launcher
+stops feeding the queue, pauses the sound and drops the queued audio; it is refilled before the
+sound plays again. On the old path (SP) the sound behaves as in 0.0.4: SDL handles it. If the
+TV does not pause the sound within 2 s, the launcher leaves it as it is (it may keep playing
+while the page is hidden) and does not ask for the pause again; when the page is shown again,
+the normal path runs.
 
-- **Menu → "Âm thanh: AudioWorklet / đường cũ (SP)"** names the path that plays and switches
-  to the other one live; the choice is kept for the next start (if the browser storage works;
-  otherwise the AudioWorklet comes back). Use it to compare by ear. A switch may click once
-  (the sound is cut over without a fade-out).
+- **Menu → "Âm thanh: AudioWorklet / đường cũ (SP)"** names the path that plays and switches to
+the other one live; the choice is kept for the next start (if the browser storage works;
+otherwise the AudioWorklet comes back). Use it to compare by ear. A switch may click once (the
+sound is cut over without a fade-out).
 - A yellow **"Âm thanh dùng đường cũ (có thể rè). AudioWorklet không chạy được: …"** bar means
-  the AudioWorklet could not start or failed (the short reason follows), and SDL's
-  ScriptProcessor plays again for this session; choosing AudioWorklet in the menu tries again.
-  The AudioWorklet path takes stereo only; th08-web opens stereo.
-- **"Hiện số đo"** shows, for the current minute: `thiếu N đợt (M mẫu)` — how many times the
-  queue ran short (a run of consecutive 128-frame blocks that lacked data, fully or partly,
-  counts once) and how many frames
-  were played as silence; `dài nhất` — the longest such run, in blocks; `đệm thấp nhất` — the
-  fewest frames that were queued. With the old path it shows `âm thanh: đường cũ (SP)`.
+the AudioWorklet could not start or failed (the short reason follows), and SDL's
+ScriptProcessor plays again for this session; choosing AudioWorklet in the menu tries again.
+The AudioWorklet path takes stereo only; th08-web opens stereo.
+- **"Hiện/Ẩn số đo"** shows, for the current minute: `thiếu N đợt (M mẫu)` — how many times the
+queue ran short (a run of consecutive 128-frame blocks that lacked data, fully or partly,
+counts once) and how many frames were played as silence; `dài nhất` — the longest such run, in
+blocks; `đệm thấp nhất` — the fewest frames that were queued. With the old path it shows
+`âm thanh: đường cũ (SP)`.
 
 What to report about the sound: which path, whether music and sound effects are clean, the
-`thiếu … đợt` and `đệm thấp nhất` numbers at the moments it crackles, and whether sound
-effects feel late.
+`thiếu … đợt` and `đệm thấp nhất` numbers at the moments it crackles, and whether sound effects
+feel late.
 
 ## If the TV cannot reach the PC (firewall)
 
@@ -147,6 +151,7 @@ files instead (`node tools/fake-pc-server.mjs 8765 12345678 --dir /mnt/e/th08-tv
 the copy lands in `TH08_DATA_DIR`, delete it afterwards) and open the `launcherUrl` from
 `/status` (a `file://` URL, like on the TV) in Chromium with
 `--allow-file-access-from-files --enable-features=SharedArrayBuffer --remote-debugging-port=9333`.
-`node tools/cdp.mjs 9333 key Enter` presses OK, `… pad press 0` presses A on a fake gamepad
-(it proves the launcher's mapping, not a real pad's), `… eval 'TH08Launcher.stats'` shows what
-the launcher measured, `… shot out.png` takes a screenshot.
+`node tools/cdp.mjs 9333 key Enter` presses OK, `… pad press 0` presses A on a fake gamepad (it
+proves the launcher's mapping, not a real pad's), `… eval 'TH08Launcher.stats'` shows what the
+launcher measured, `… eval 'TH08Launcher.audio.stats(false)'` shows the sound numbers,
+`… shot out.png` takes a screenshot.
