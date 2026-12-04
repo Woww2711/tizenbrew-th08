@@ -130,7 +130,14 @@ var TH08Game = (function () {
       },
       running: function () { prompting = false; banners.clear('audio'); },
       prompting: function () { return prompting; },
-      onFallback: function (reason) {
+      // True when the next OK belongs to the prompt. A context that already runs makes the prompt
+      // stale (SDL resumed on its own): it ends here, and OK is a normal key.
+      holdsOk: function (ctxRunning) {
+        if (prompting && ctxRunning) { prompting = false; banners.clear('audio'); }
+        return prompting;
+      },
+      onFallback: function (reason, ctxRunning) {
+        if (prompting && ctxRunning) { prompting = false; banners.clear('audio'); }
         banners.set('audio-fallback', 'warn', fallbackText(reason));
         report('audio-fallback', 'warn', String(reason));
       },
@@ -177,13 +184,14 @@ var Module = typeof document === 'undefined' ? null : (function () {
   // worklet failure). The menu's choice is kept in localStorage; storage that fails only
   // forgets it.
   function storage() { return window.localStorage; }
+  function sdlRunning() { return !!(Module.SDL2 && Module.SDL2.audioContext && Module.SDL2.audioContext.state === 'running'); }
   var notices = TH08Game.audioNotices(banners, function (kind, level, message) { report(kind, level, message); });
   var audio = TH08Audio.create(TH08Audio.browserEnv(), {
     sdl: function () { return Module.SDL2; },
     failed: function () { return phase === 'failed'; },
     visible: function () { return document.visibilityState === 'visible'; },
     choice: TH08Audio.readChoice(storage),
-    onFallback: function (reason) { notices.onFallback(reason); },
+    onFallback: function (reason) { notices.onFallback(reason, sdlRunning()); },
     onModeChange: function () { if (menu && !menu.confirm) drawMenu(); },   // the label names what plays
     report: function (kind, level, message, data) { report(kind, level, message, data); }
   });
@@ -384,7 +392,7 @@ var Module = typeof document === 'undefined' ? null : (function () {
       $('fps').textContent = Math.round(f) + ' fps · ' + TH08Game.audioLine(audio.stats(false)) +
         ' · đọc nhạc lỗi ' + stats.readErrors + ', chậm nhất ' + stats.readMaxMs + ' ms (trong phút này)';
     }
-    if (notices.prompting() && Module.SDL2 && Module.SDL2.audioContext && Module.SDL2.audioContext.state === 'running') {
+    if (notices.prompting() && sdlRunning()) {
       notices.running();                         // SDL resumed on its own: the prompt is stale
       report('audio', 'info', 'AudioContext running without OK');
     }
@@ -509,7 +517,7 @@ var Module = typeof document === 'undefined' ? null : (function () {
       }
       return;
     }
-    if (notices.prompting() && e.keyCode === TH08Input.OK) { e.preventDefault(); input.block(e); resumeAudio(); return; }
+    if (e.keyCode === TH08Input.OK && notices.holdsOk(sdlRunning())) { e.preventDefault(); input.block(e); resumeAudio(); return; }
     var c = input.keydown(e);
     if (!c) return;
     e.preventDefault();

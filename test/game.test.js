@@ -144,6 +144,25 @@ test('a menu choice leaves the OK prompt alone; after an abort no prompt is show
   assert.equal(q.shown.top, undefined);
 });
 
+test('prompt up, SDL resumed by itself: the fallback bar shows at once and OK is not held', () => {
+  const r = noticeRig();
+  r.notices.prompt(false);
+  r.notices.onFallback('x', true);                  // visibilitychange -> worklet failed before any tick
+  assert.equal(r.notices.prompting(), false);
+  assert.match(r.shown.top.text, /^Âm thanh dùng đường cũ/);
+  const q = noticeRig();
+  q.notices.prompt(false);
+  assert.equal(q.notices.holdsOk(true), false);     // the context runs: OK goes to the game
+  assert.equal(q.notices.prompting(), false);
+  assert.equal(q.shown.top, null);
+  const w = noticeRig();
+  w.notices.prompt(false);
+  assert.equal(w.notices.holdsOk(false), true);     // really not running: the prompt takes the OK
+  assert.equal(w.notices.prompting(), true);
+  w.notices.onFallback('y', false);                 // prompt stays on top until the context runs
+  assert.match(w.shown.top.text, /bấm OK/);
+});
+
 test('after an abort (failed) the pad A reloads; other phases keep ignoring it', () => {
   const info = (pressed) => ({ pressed, menu: false });
   assert.deepEqual(TH08Game.padAction('failed', false, info(['a']), true), { reload: true });
