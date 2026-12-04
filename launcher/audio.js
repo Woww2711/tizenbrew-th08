@@ -12,6 +12,7 @@ var TH08Audio = (function () {
   var TARGET = 4096;             // frames kept queued (~93 ms at 44.1 kHz)
   var PUMP_MS = 20;
   var MODULE_MS = 5000, SUSPEND_MS = 2000, RESUME_MS = 2000;   // a promise that never settles frees the queue after this
+  var PROBE_MS = 2000;           // the channel probe waits this long for SDL's ScriptProcessor callback
   var FADE_S = 0.05;
   var NAME = 'th08-sdl-output';
   var KEY = 'th08.audio';        // localStorage: 'sp' = SDL's ScriptProcessor, anything else = worklet
@@ -121,7 +122,7 @@ var TH08Audio = (function () {
     var active = 'sp';           // who calls SDL's handler: 'sp' (its ScriptProcessor), 'worklet', 'off'
     var broken = null;           // why the worklet fell back: no new attempt until the menu asks
     var gen = 0, queue = Promise.resolve(), attachQueued = false, resumeQueued = false, restartQueued = false;
-    var probe = null;            // { node, handler, look, timer, cancel }: a channel probe in flight
+    var probe = null;            // { node, ctx, look, restore, timer, cancel }: a channel probe in flight
     var pendResume = null;       // { ctx }: our resume() that has not settled; a late settle only counts
                                  // for this exact command
     var pendSuspend = null;      // { ctx }: the same for our suspend()
@@ -147,7 +148,7 @@ var TH08Audio = (function () {
       var q = probe;
       probe = null;
       env.clearTimeout(q.timer);
-      if (q.node.onaudioprocess === q.look) q.node.onaudioprocess = q.handler;
+      q.restore();
       q.cancel();                                  // not an error: the attach sees null and does nothing
     }
     // The answer of a promise or a timeout, whichever comes first. The promise is not cancelled.
@@ -157,20 +158,22 @@ var TH08Audio = (function () {
         p.then(function (v) { env.clearTimeout(t); resolve(v); }, function (e) { env.clearTimeout(t); reject(e); });
       });
     }
-    // Reports from a command that settles late: dropped once the plan changed (gen) or the
-    // runtime failed.
-    function lateReport(my, level, message) {
-      if (my === gen && active !== 'off') host.report('audio-path', level, message);
+    // A warning from the command of generation `my`: dropped when the generation changed
+    // (a new plan) or the mode is 'off' (the runtime failed).
+    function reportIfCurrent(my, message) {
+      if (my === gen && active !== 'off') host.report('audio-path', 'warn', message);
     }
     function setActive(m) { if (active !== m) { active = m; onMode(m); } }
     function setStuck(on) { if (stuck !== on) { stuck = on; onStuck(on); } }
-    // The context we suspended runs again (our resume() or someone else's): not ours any more,
-    // a pending resume() of ours no longer counts, the stuck notice goes.
+    // The context we suspended is found running (our resume() or someone else's): we drop our
+    // ownership, a pending resume() of ours no longer counts, the stuck notice goes. true when
+    // it did (host.onStuck may have run).
     function released() {
-      if (!suspended || suspended.state !== 'running') return;
+      if (!suspended || suspended.state !== 'running') return false;
       suspended = null;
       pendResume = null;
       setStuck(false);
+      return true;
     }
     function enqueue(op) {
       queue = queue.then(op).then(null, function (e) { host.report('audio-error', 'error', msg(e)); });
@@ -200,21 +203,22 @@ var TH08Audio = (function () {
       return new Promise(function (resolve, reject) {
         var handler = node.onaudioprocess;
         if (typeof handler !== 'function') { reject(new Error('SDL has no audio handler')); return; }
+        function restore() { if (node.onaudioprocess === look) node.onaudioprocess = handler; }
         function look(e) {
-          if (node.onaudioprocess === look) node.onaudioprocess = handler;
+          restore();
           if (probe && probe.look === look) { env.clearTimeout(probe.timer); probe = null; }
           probed = { node: node, channels: e.outputBuffer.numberOfChannels };
           resolve(probed.channels);
           return handler.call(this, e);
         }
         node.onaudioprocess = look;
-        probe = { node: node, ctx: ctx, handler: handler, look: look, cancel: function () { resolve(null); }, timer: env.setTimeout(function () {
+        probe = { node: node, ctx: ctx, look: look, restore: restore, cancel: function () { resolve(null); }, timer: env.setTimeout(function () {
           probe = null;
-          if (node.onaudioprocess === look) node.onaudioprocess = handler;
-          var e = new Error('no ScriptProcessor callback within 2 s');
+          restore();
+          var e = new Error('no ScriptProcessor callback within ' + (PROBE_MS / 1000) + ' s');
           e.probeTimeout = true;
           reject(e);
-        }, 2000) };
+        }, PROBE_MS) };
       });
     }
 
@@ -223,7 +227,7 @@ var TH08Audio = (function () {
     function ready() {
       var sdlNow = parts();
       if (probe && (!sdlNow || sdlNow.node !== probe.node || sdlNow.ctx !== probe.ctx)) cancelProbe();   // SDL moved on
-      released();                                  // then the restart below starts the pump
+      var dropped = released();                    // then the restart below starts the pump
       if (suspended && !resumeQueued && host.visible() && active !== 'off') {
         resumeQueued = true;
         shown().then(function () { resumeQueued = false; });
@@ -241,7 +245,7 @@ var TH08Audio = (function () {
         });
         return;
       }
-      var p = parts();
+      var p = dropped ? parts() : sdlNow;          // host.onStuck ran in between: look again
       if (attachQueued || !wanted() || !p || p.ctx.state !== 'running') return;
       attachQueued = true;
       enqueue(attach);
@@ -436,7 +440,7 @@ var TH08Audio = (function () {
       return new Promise(function (resolve) {
         var t = env.setTimeout(function () {
           late = true;
-          lateReport(my, 'warn', 'suspend timed out');
+          reportIfCurrent(my, 'suspend timed out');
           resolve();
         }, SUSPEND_MS);
         p.then(function () {
@@ -454,7 +458,7 @@ var TH08Audio = (function () {
         }, function (e) {
           env.clearTimeout(t);
           if (pendSuspend === tok) pendSuspend = null;
-          if (!late) lateReport(my, 'warn', 'suspend failed: ' + msg(e));
+          if (!late) reportIfCurrent(my, 'suspend failed: ' + msg(e));
           resolve();
         });
       });
