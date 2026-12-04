@@ -110,6 +110,317 @@ var TH08Audio = (function () {
   function round1(x) { return Math.round(x * 10) / 10; }
   function quietly(fn) { try { fn(); } catch (e) { /* unplugging what is already unplugged */ } }
 
+  // The switch between SDL's ScriptProcessor and the worklet, for one page. env: browserEnv()
+  // or a fake; host: { sdl() → Module.SDL2, failed() → the runtime aborted, visible(),
+  // choice, onFallback(reason), onModeChange(mode), report(kind, level, message, data) }.
+  // Every change runs in one queue, one at a time; `gen` grows with every change of plan, so
+  // an attach that waited (addModule, SDL's channel count) and finds it changed does nothing.
+  function create(env, host) {
+    var choice = host.choice === 'sp' ? 'sp' : 'worklet';
+    var active = 'sp';           // who calls SDL's handler: 'sp' (its ScriptProcessor), 'worklet', 'off'
+    var broken = null;           // why the worklet fell back: no new attempt until the menu asks
+    var gen = 0, queue = Promise.resolve(), attachQueued = false, resumeQueued = false;
+    var bridge = null;           // the worklet path while active === 'worklet'
+    var suspended = null;        // the AudioContext hidden() suspended: only that one is resumed, and
+                                 // it stays ours until resume() succeeded
+    var loaded = null;           // { ctx, promise }: addModule once per AudioContext
+    var probed = null;           // { node, channels }: SDL's channel count, seen once per node
+    var onMode = host.onModeChange || function () {};
+    var chL = new Float32Array(QUANTUM), chR = new Float32Array(QUANTUM);
+    var st = newStats();
+
+    // calls: SDL's handler called by the pump; spCalls: SDL's ScriptProcessor callbacks that
+    // came while the worklet played (they go to a stub, never to SDL).
+    function newStats() { return { calls: 0, spCalls: 0, handlerMs: 0, handlerMaxMs: 0, pumps: 0, maxPushGapMs: 0, last: 0 }; }
+    function setActive(m) { if (active !== m) { active = m; onMode(m); } }
+    function enqueue(op) {
+      queue = queue.then(op).then(null, function (e) { host.report('audio-error', 'error', msg(e)); });
+      return queue;
+    }
+    function parts() {
+      var sdl = host.sdl(), ctx = sdl && sdl.audioContext, node = sdl && sdl.audio && sdl.audio.scriptProcessorNode;
+      return ctx && node ? { sdl: sdl, ctx: ctx, node: node } : null;
+    }
+    function wanted() { return active === 'sp' && choice === 'worklet' && !broken && host.visible() && !host.failed(); }
+
+    function loadModule(ctx) {
+      if (loaded && loaded.ctx === ctx) return loaded.promise;
+      var url = env.moduleUrl(PROCESSOR_SOURCE), p = ctx.audioWorklet.addModule(url);
+      var entry = loaded = { ctx: ctx, promise: p };
+      p.then(function () { env.revokeUrl(url); }, function () {
+        env.revokeUrl(url);
+        if (loaded === entry) loaded = null;       // nothing was registered: a later attach may try again
+      });
+      return p;
+    }
+
+    // SDL's channel count, from one real ScriptProcessor callback (the glue opens it with SDL's
+    // channels; the worklet path is stereo only). That callback still goes to SDL.
+    function channelsOf(node) {
+      if (probed && probed.node === node) return Promise.resolve(probed.channels);
+      return new Promise(function (resolve, reject) {
+        var handler = node.onaudioprocess, timer = 0;
+        if (typeof handler !== 'function') { reject(new Error('SDL has no audio handler')); return; }
+        function look(e) {
+          if (node.onaudioprocess === look) node.onaudioprocess = handler;
+          env.clearTimeout(timer);
+          probed = { node: node, channels: e.outputBuffer.numberOfChannels };
+          resolve(probed.channels);
+          return handler.call(this, e);
+        }
+        node.onaudioprocess = look;
+        timer = env.setTimeout(function () {
+          if (node.onaudioprocess === look) node.onaudioprocess = handler;
+          reject(new Error('no ScriptProcessor callback within 2 s'));
+        }, 2000);
+      });
+    }
+
+    // Attach when SDL has its ScriptProcessor and the context runs (called again and again);
+    // also retries a resume that failed.
+    function ready() {
+      if (suspended && !resumeQueued && host.visible() && active !== 'off') {
+        resumeQueued = true;
+        shown().then(function () { resumeQueued = false; });
+        return;
+      }
+      var p = parts();
+      if (attachQueued || !wanted() || !p || p.ctx.state !== 'running') return;
+      attachQueued = true;
+      enqueue(attach);
+    }
+    function attach() {
+      attachQueued = false;
+      var my = gen, p = parts();
+      if (!wanted() || !p || p.ctx.state !== 'running') return;
+      return Promise.resolve().then(function () { return loadModule(p.ctx); }).then(function () {
+        return channelsOf(p.node);
+      }, function (e) { throw new Error('addModule: ' + msg(e)); }).then(function (channels) {
+        var now = parts();
+        if (my !== gen || !wanted() || !now || now.ctx !== p.ctx || now.node !== p.node || p.ctx.state !== 'running') return;
+        if (channels !== 2) { fallBack(null, 'SDL plays ' + channels + ' channel(s), the worklet path takes 2'); return; }
+        switchOn(p);
+      }, function (e) {
+        if (my === gen && wanted()) fallBack(null, msg(e));   // SDL's ScriptProcessor never stopped
+      });
+    }
+    function stopSilenceTimer(sdl) {
+      if (!sdl || !sdl.audio || sdl.audio.silenceTimer === undefined) return;
+      var id = sdl.audio.silenceTimer;
+      quietly(function () { env.clearInterval(id); });
+      sdl.audio.silenceTimer = undefined;
+    }
+
+    // Synchronous: new rings, worklet and gain (not connected) → SDL's ScriptProcessor off →
+    // prefill → connect with a 50 ms fade-in → pump. Any error before that: back to SDL's.
+    function switchOn(p) {
+      var b = { ctx: p.ctx, node: p.node, handler: p.node.onaudioprocess, I: null, L: null, R: null,
+        wn: null, gain: null, spOff: false, timer: 0, event: null, stub: function () { st.spCalls++; } };
+      try {
+        if (typeof b.handler !== 'function') throw new Error('SDL has no audio handler');
+        var left = new env.SharedArrayBuffer(RING * 4), right = new env.SharedArrayBuffer(RING * 4);
+        var index = new env.SharedArrayBuffer(SLOTS * 4);
+        b.L = new Float32Array(left);
+        b.R = new Float32Array(right);
+        b.I = new Int32Array(index);
+        b.I[S.MIN_FILL] = NO_MIN;
+        b.event = { outputBuffer: { numberOfChannels: 2, length: QUANTUM, sampleRate: p.ctx.sampleRate,
+          getChannelData: function (c) { return c ? chR : chL; } } };
+        b.wn = new env.AudioWorkletNode(p.ctx, NAME, { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2],
+          processorOptions: { left: left, right: right, index: index } });
+        b.wn.onprocessorerror = function () { if (bridge === b) fallBack(b, 'processorerror'); };
+        b.gain = p.ctx.createGain();
+        b.gain.gain.value = 0;
+        // SDL's timer for a context that was suspended at audio open also calls SDL.
+        stopSilenceTimer(p.sdl);
+        p.node.onaudioprocess = b.stub;            // from here SDL's ScriptProcessor reaches only the stub
+        b.spOff = true;
+        p.node.disconnect();
+        bridge = b;
+        st = newStats();
+        setActive('worklet');
+        if (!fill(b)) return;                      // the handler threw: fill() handled it
+        b.wn.connect(b.gain);
+        b.gain.connect(p.ctx.destination);
+        var t = p.ctx.currentTime;
+        b.gain.gain.setValueAtTime(0, t);
+        b.gain.gain.linearRampToValueAtTime(1, t + FADE_S);
+        startPump(b);
+        host.report('audio-path', 'info', 'AudioWorklet on', { rate: p.ctx.sampleRate });
+      } catch (e) {
+        fallBack(b, msg(e));
+      }
+    }
+
+    // Calls SDL's handler until TARGET frames are queued. false: the handler threw and the
+    // bridge is gone (fallen back, or torn down because the runtime failed).
+    function fill(b) {
+      var I = b.I, w = Atomics.load(I, S.WRITE), n = pumpCalls(queued(w, Atomics.load(I, S.READ)), TARGET, RING);
+      for (var i = 0; i < n; i++) {
+        chL.fill(0);                               // SDL writes nothing once its audio is closed
+        chR.fill(0);
+        var t0 = env.now();
+        try {
+          b.handler.call(b.node, b.event);
+        } catch (e) {
+          if (bridge !== b) return false;          // onAbort → runtimeFailed() came first
+          if (host.failed()) runtimeFailed(); else fallBack(b, 'handler: ' + msg(e));
+          return false;
+        }
+        if (bridge !== b) return false;
+        var d = env.now() - t0;
+        st.calls++;
+        st.handlerMs += d;
+        if (d > st.handlerMaxMs) st.handlerMaxMs = d;
+        for (var k = 0; k < QUANTUM; k++) {
+          b.L[(w + k) & MASK] = chL[k];
+          b.R[(w + k) & MASK] = chR[k];
+        }
+        w = (w + QUANTUM) | 0;
+        Atomics.store(I, S.WRITE, w);
+      }
+      return true;
+    }
+    function startPump(b) {
+      if (b.timer) return;
+      st.last = 0;                                 // a stopped pump is no gap
+      b.timer = env.setInterval(function () {
+        if (bridge !== b) return;
+        var t = env.now();
+        if (st.last && t - st.last > st.maxPushGapMs) st.maxPushGapMs = t - st.last;
+        st.last = t;
+        st.pumps++;
+        fill(b);
+      }, PUMP_MS);
+    }
+    function stopPump(b) {
+      if (b.timer) { env.clearInterval(b.timer); b.timer = 0; }
+      st.last = 0;
+    }
+
+    // No more pump calls → the processor told to stop → worklet and gain unplugged.
+    function unplug(b) {
+      if (bridge === b) bridge = null;
+      stopPump(b);
+      if (b.wn) {
+        quietly(function () { b.wn.port.postMessage('stop'); });
+        quietly(function () { b.wn.disconnect(); });
+      }
+      if (b.gain) quietly(function () { b.gain.disconnect(); });
+    }
+    // Then SDL's handler back, its ScriptProcessor plugged in again.
+    function switchOff(b) {
+      unplug(b);
+      setActive('sp');
+      if (!b.spOff) return;
+      quietly(function () { b.node.onaudioprocess = b.handler; });
+      quietly(function () { b.node.connect(b.ctx.destination); });
+    }
+    // b: the bridge to undo (null when SDL's ScriptProcessor never stopped).
+    function fallBack(b, reason) {
+      gen++;
+      broken = reason;
+      if (b) switchOff(b);
+      host.report('audio-path', 'warn', 'ScriptProcessor again: ' + reason);
+      host.onFallback(reason);
+    }
+    // The runtime aborted: SDL's handler would call into a dead runtime. Nothing that can call
+    // it stays: the pump, SDL's ScriptProcessor callback (or a channel probe on it), SDL's
+    // silence timer. Nothing plays again.
+    function runtimeFailed() {
+      if (active === 'off') return;
+      gen++;
+      var b = bridge, sdl = host.sdl(), node = sdl && sdl.audio && sdl.audio.scriptProcessorNode;
+      if (b) unplug(b);
+      stopSilenceTimer(sdl);
+      if (node) {
+        quietly(function () { node.onaudioprocess = null; });
+        quietly(function () { node.disconnect(); });
+      }
+      setActive('off');
+    }
+
+    // Hidden: pump stopped; a running context is suspended (and remembered); once it is,
+    // nothing reads the rings and the old frames are dropped.
+    function hidden() {
+      gen++;
+      return enqueue(function () {
+        var b = bridge;
+        if (!b || host.visible()) return;
+        stopPump(b);
+        if (b.ctx.state !== 'running') { emptyRing(b); return; }
+        return b.ctx.suspend().then(function () {
+          suspended = b.ctx;
+          if (bridge === b && !b.timer) emptyRing(b);
+        }, function (e) { host.report('audio-path', 'warn', 'suspend failed: ' + msg(e)); });
+      });
+    }
+    function emptyRing(b) { Atomics.store(b.I, S.WRITE, Atomics.load(b.I, S.READ)); }
+    // Visible: prefill first, resume only what hidden() suspended, then pump — only once the
+    // context runs. A failed resume keeps the context ours and the pump off; the next shown()
+    // or ready() (every second from the launcher) tries again.
+    function shown() {
+      gen++;
+      return enqueue(function () {
+        if (!host.visible() || active === 'off') return;
+        var b = bridge;
+        if (b && !fill(b)) b = null;
+        var ctx = suspended;
+        function go() {
+          if (b && bridge === b && host.visible() && b.ctx.state === 'running') startPump(b);
+          ready();
+        }
+        if (!ctx) { go(); return; }
+        return ctx.resume().then(function () {
+          if (suspended === ctx) suspended = null;
+          go();
+        }, function (e) { host.report('audio-path', 'warn', 'resume failed: ' + msg(e)); });
+      });
+    }
+
+    // The menu: 'worklet' or 'sp', live. Choosing again also retries after a fallback.
+    function setMode(m) {
+      choice = m === 'sp' ? 'sp' : 'worklet';
+      broken = null;
+      gen++;
+      return enqueue(function () {
+        if (choice === 'sp' && bridge) {
+          switchOff(bridge);
+          host.report('audio-path', 'info', 'ScriptProcessor (menu)');
+        }
+        if (choice === 'worklet') return attach();
+      });
+    }
+
+    // The numbers of the worklet path for this period; { mode, broken } otherwise. reset ends
+    // the period: the page only reads the processor's counters and adds 1 to EPOCH (the
+    // processor clears them at its next quantum); until it has, they belong to the period
+    // already reported and read as zero.
+    function stats(reset) {
+      var b = bridge, r;
+      if (!b) {
+        r = { mode: active, broken: broken };
+      } else {
+        var I = b.I, fresh = Atomics.load(I, S.SEEN) === Atomics.load(I, S.EPOCH);
+        var get = function (slot) { return fresh ? Atomics.load(I, slot) : 0; };
+        var minFill = fresh ? Atomics.load(I, S.MIN_FILL) : NO_MIN;
+        r = { mode: 'worklet', calls: st.calls, spCalls: st.spCalls, handlerAvgMs: st.calls ? round1(st.handlerMs / st.calls) : 0,
+          handlerMaxMs: round1(st.handlerMaxMs), pumps: st.pumps, maxPushGapMs: Math.round(st.maxPushGapMs),
+          quanta: get(S.QUANTA), underruns: get(S.UNDER), missing: get(S.MISSING), bursts: get(S.BURSTS),
+          longest: get(S.LONGEST), minFill: minFill === NO_MIN ? null : minFill };
+        if (reset && fresh) Atomics.add(I, S.EPOCH, 1);
+      }
+      if (reset) {
+        var last = st.last;
+        st = newStats();
+        st.last = last;
+      }
+      return r;
+    }
+
+    return { ready: ready, setMode: setMode, hidden: hidden, shown: shown, runtimeFailed: runtimeFailed,
+      stats: stats, mode: function () { return active; }, choice: function () { return choice; } };
+  }
   function browserEnv() {
     return { AudioWorkletNode: window.AudioWorkletNode, SharedArrayBuffer: window.SharedArrayBuffer,
       setInterval: function (f, ms) { return window.setInterval(f, ms); },
@@ -121,7 +432,7 @@ var TH08Audio = (function () {
       revokeUrl: function (url) { URL.revokeObjectURL(url); } };
   }
 
-  return { browserEnv: browserEnv, readChoice: readChoice, writeChoice: writeChoice,
+  return { create: create, browserEnv: browserEnv, readChoice: readChoice, writeChoice: writeChoice,
     queued: queued, pumpCalls: pumpCalls, readQuantum: readQuantum, PROCESSOR_SOURCE: PROCESSOR_SOURCE,
     NAME: NAME, KEY: KEY, S: S, SLOTS: SLOTS, NO_MIN: NO_MIN, QUANTUM: QUANTUM, RING: RING, TARGET: TARGET,
     PUMP_MS: PUMP_MS };
