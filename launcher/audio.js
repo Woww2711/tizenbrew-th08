@@ -122,7 +122,9 @@ var TH08Audio = (function () {
     var broken = null;           // why the worklet fell back: no new attempt until the menu asks
     var gen = 0, queue = Promise.resolve(), attachQueued = false, resumeQueued = false, restartQueued = false;
     var probe = null;            // { node, handler, look, timer, reject }: a channel probe in flight
-    var resuming = null;         // the AudioContext whose resume() has not settled yet
+    var pendResume = null;       // { ctx }: our resume() that has not settled; a late settle only counts
+                                 // for this exact command
+    var pendSuspend = null;      // { ctx }: the same for our suspend()
     var bridge = null;           // the worklet path while active === 'worklet'
     var suspended = null;        // the AudioContext hidden() suspended: only that one is resumed, and
                                  // it stays ours until resume() succeeded
@@ -177,7 +179,7 @@ var TH08Audio = (function () {
 
     // SDL's channel count, from one real ScriptProcessor callback (the glue opens it with SDL's
     // channels; the worklet path is stereo only). That callback still goes to SDL.
-    function channelsOf(node) {
+    function channelsOf(node, ctx) {
       if (probed && probed.node === node) return Promise.resolve(probed.channels);
       return new Promise(function (resolve, reject) {
         var handler = node.onaudioprocess;
@@ -190,7 +192,7 @@ var TH08Audio = (function () {
           return handler.call(this, e);
         }
         node.onaudioprocess = look;
-        probe = { node: node, handler: handler, look: look, reject: reject, timer: env.setTimeout(function () {
+        probe = { node: node, ctx: ctx, handler: handler, look: look, reject: reject, timer: env.setTimeout(function () {
           probe = null;
           if (node.onaudioprocess === look) node.onaudioprocess = handler;
           reject(new Error('no ScriptProcessor callback within 2 s'));
@@ -201,6 +203,8 @@ var TH08Audio = (function () {
     // Attach when SDL has its ScriptProcessor and the context runs (called again and again);
     // also retries a resume that failed.
     function ready() {
+      var sdlNow = parts();
+      if (probe && (!sdlNow || sdlNow.node !== probe.node || sdlNow.ctx !== probe.ctx)) cancelProbe();   // SDL moved on
       if (suspended && !resumeQueued && host.visible() && active !== 'off') {
         resumeQueued = true;
         shown().then(function () { resumeQueued = false; });
@@ -234,7 +238,7 @@ var TH08Audio = (function () {
       }
       return Promise.resolve().then(function () { return timed(loadModule(p.ctx), MODULE_MS); }).then(function () {
         if (!current()) return null;               // an old attach: nothing to install, nothing to report
-        return channelsOf(p.node);
+        return channelsOf(p.node, p.ctx);
       }, function (e) {
         if (!current()) return null;
         throw new Error('addModule: ' + msg(e));
@@ -390,34 +394,66 @@ var TH08Audio = (function () {
       return enqueue(function () {
         var b = bridge;
         if (!b || host.visible()) return;
-        stopPump(b);
-        if (b.ctx.state !== 'running') { emptyRing(b); return; }
-        var ctx = b.ctx, p = ctx.suspend();
-        return new Promise(function (resolve) {
-          var late = false, t = env.setTimeout(function () {
-            // Not known to be suspended: the ring stays (the context may still play it), the
-            // context is not ours yet. If the suspend lands later, owned() takes over.
-            late = true;
-            host.report('audio-path', 'warn', 'suspend timed out');
-            resolve();
-          }, SUSPEND_MS);
-          p.then(function () {
-            env.clearTimeout(t);
-            suspended = ctx;
-            if (!late) {
+        return suspendFor(b);
+      });
+    }
+    // Pump stopped; a running context is suspended. Once it is (ours), nothing reads the rings
+    // and the old frames are dropped. A suspend() that does not settle within SUSPEND_MS frees
+    // the queue; the ring stays and the context is not ours until it settles (lateSuspended).
+    function suspendFor(b) {
+      stopPump(b);
+      var ctx = b.ctx;
+      if (ctx.state !== 'running') { emptyRing(b); return; }
+      if (pendSuspend && pendSuspend.ctx === ctx) return;   // already on its way
+      var tok = pendSuspend = { ctx: ctx }, my = gen, p = ctx.suspend(), late = false;
+      return new Promise(function (resolve) {
+        var t = env.setTimeout(function () {
+          late = true;
+          if (my === gen && active !== 'off') host.report('audio-path', 'warn', 'suspend timed out');
+          resolve();
+        }, SUSPEND_MS);
+        p.then(function () {
+          env.clearTimeout(t);
+          if (pendSuspend === tok) {
+            if (late) {
+              lateSuspended(tok);
+            } else {
+              pendSuspend = null;
+              suspended = ctx;
               if (bridge === b && !b.timer) emptyRing(b);
-            } else if (host.visible()) {
-              shown();                             // the page is back: prefill, resume, pump
-            } else if (bridge === b && !b.timer) {
-              emptyRing(b);
             }
-            resolve();
-          }, function (e) {
-            env.clearTimeout(t);
-            host.report('audio-path', 'warn', 'suspend failed: ' + msg(e));
-            resolve();
-          });
+          }
+          resolve();
+        }, function (e) {
+          env.clearTimeout(t);
+          if (pendSuspend === tok) pendSuspend = null;
+          if (!late) host.report('audio-path', 'warn', 'suspend failed: ' + msg(e));
+          resolve();
         });
+      });
+    }
+    // Our suspend() landed after its timeout: through the queue, only if it is still the
+    // current command and SDL still has that context. Then the context is ours; if it is
+    // suspended now, the old frames go; a visible page gets the normal show path.
+    function lateSuspended(tok) {
+      enqueue(function () {
+        if (pendSuspend !== tok) return;
+        pendSuspend = null;
+        var cur = parts(), ctx = tok.ctx;
+        if (active === 'off' || !cur || cur.ctx !== ctx) return;
+        suspended = ctx;
+        var b = bridge;
+        if (ctx.state === 'suspended' && b && b.ctx === ctx) { stopPump(b); emptyRing(b); }
+        if (host.visible()) shown();
+      });
+    }
+    // Our resume() landed after its timeout: a page that is hidden again gets the context
+    // suspended again (ours); otherwise ready() restarts the pump.
+    function lateResumed(ctx) {
+      enqueue(function () {
+        var b = bridge;
+        if (active !== 'off' && !host.visible() && b && b.ctx === ctx && ctx.state === 'running') return suspendFor(b);
+        ready();
       });
     }
     function emptyRing(b) { Atomics.store(b.I, S.WRITE, Atomics.load(b.I, S.READ)); }
@@ -436,21 +472,22 @@ var TH08Audio = (function () {
           ready();
         }
         if (!ctx) { go(); return; }
-        if (resuming === ctx) return;              // the earlier resume() has not settled: ready() looks again
-        resuming = ctx;
-        var p = ctx.resume(), late = false;
+        if (pendResume && pendResume.ctx === ctx) return;   // the earlier resume() has not settled: ready() looks again
+        var tok = pendResume = { ctx: ctx }, my = gen, p = ctx.resume(), late = false;
         p.then(function () {
-          resuming = null;
+          if (pendResume !== tok) return;
+          pendResume = null;
           if (suspended === ctx) suspended = null;
-          if (late) ready();                       // resumed after its timeout: restart the pump
+          if (late) lateResumed(ctx);
         }, function (e) {
-          resuming = null;
+          if (pendResume !== tok) return;
+          pendResume = null;
           host.report('audio-path', 'warn', 'resume failed: ' + msg(e));
         });
         return new Promise(function (resolve) {
           var t = env.setTimeout(function () {
             late = true;
-            host.report('audio-path', 'warn', 'resume timed out');
+            if (my === gen && active !== 'off') host.report('audio-path', 'warn', 'resume timed out');
             resolve();
           }, RESUME_MS);
           p.then(function () { env.clearTimeout(t); go(); resolve(); }, function () { env.clearTimeout(t); resolve(); });

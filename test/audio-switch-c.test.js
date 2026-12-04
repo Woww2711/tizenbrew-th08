@@ -187,3 +187,124 @@ test('a change of plan while the channel probe waits drops the probe at once', a
   assert.deepEqual(r.fallbacks, []);
   assert.equal(r.audio.mode(), 'sp');
 });
+
+function lateSuspend() {
+  const h = {};
+  h.opts = { suspend: (ctx) => new Promise((res) => { h.finish = () => { ctx.state = 'suspended'; res(); }; }) };
+  return h;
+}
+
+test('a late suspend, the page visible again: the first frame played after the resume is a new one', async () => {
+  const h = lateSuspend();
+  const r = await attached(h.opts);
+  r.audioRuns(40); r.pump();
+  r.state.visible = false;
+  const hid = r.audio.hidden();
+  await tick();
+  r.fireTimeouts();
+  await hid;
+  r.state.visible = true;
+  await r.audio.shown();
+  const before = r.state.frame;                         // everything produced so far predates the suspend
+  h.finish();
+  await r.settle(); await r.settle();
+  assert.equal(r.ctx.state, 'running');
+  const played = [];
+  for (let i = 0; i < 20; i++) { played.push(...r.audioRuns(20)); r.pump(); }
+  assert.ok(played[0] >= before, 'no frame from before the suspend: ' + played[0] + ' < ' + before);
+  assert.ok(played.every((v, i) => v === played[0] + i));
+});
+
+test('a late resume resolving after the next hide: the context is suspended again, ours; the next show plays', async () => {
+  let calls = 0, finish;
+  const r = await attached({ resume: (ctx) => {
+    if (++calls > 1) { ctx.state = 'running'; return Promise.resolve(); }
+    return new Promise((res) => { finish = () => { ctx.state = 'running'; res(); }; });
+  } });
+  r.state.visible = false; await r.audio.hidden();
+  r.state.visible = true;
+  const shown = r.audio.shown();
+  await tick();
+  r.fireTimeouts();
+  await shown;                                          // the resume timed out
+  r.state.visible = false; await r.audio.hidden();
+  r.log.length = 0;
+  finish();
+  await r.settle(); await r.settle();
+  assert.deepEqual(r.log.filter((l) => l === 'suspend'), ['suspend']);
+  assert.equal(r.ctx.state, 'suspended', 'not left running while hidden');
+  r.state.visible = true;
+  await r.audio.shown();
+  assert.equal(r.log.filter((l) => l === 'resume').length, 1, 'ours: resumed on the next show');
+  assert.equal(r.ctx.state, 'running');
+  const played = [];
+  for (let i = 0; i < 20; i++) { played.push(...r.audioRuns(20)); r.pump(); }
+  assert.ok(played.every((v, i) => v === played[0] + i));
+});
+
+test('a late suspend of a context SDL no longer has records no ownership', async () => {
+  const h = lateSuspend();
+  const r = await attached(h.opts);
+  r.state.visible = false;
+  const hid = r.audio.hidden();
+  await tick();
+  r.fireTimeouts();
+  await hid;
+  const ctx2 = Object.assign({}, r.ctx, { state: 'running', audioWorklet: { addModule() { return Promise.resolve(); } } });
+  r.sdl.audioContext = ctx2;
+  r.state.visible = true;
+  r.log.length = 0;
+  h.finish();
+  await r.settle(); await r.settle();
+  r.audio.ready();
+  await r.settle(); await r.settle();
+  assert.ok(!r.log.includes('resume'), 'the old context was not made ours: ' + r.log.join('|'));
+});
+
+test('SDL moving to a new node while the probe waits: the probe and its timer go at once', async () => {
+  const r = rig();
+  r.audio.ready();
+  await tick(); await tick();
+  assert.equal(r.timeouts.size, 1, 'the probe\'s timer');
+  const sp2 = { name: 'sp', connect() {}, disconnect() {}, onaudioprocess: r.sdlHandler };
+  r.sdl.audio.scriptProcessorNode = sp2;
+  r.audio.ready();
+  assert.equal(r.timeouts.size, 0, 'no timer left on the clock');
+  assert.equal(r.sp.onaudioprocess, r.sdlHandler);
+});
+
+test('timeouts of a command that is no longer current report nothing', async () => {
+  const a = await attached({ resume: never });
+  a.state.visible = false; await a.audio.hidden();
+  a.state.visible = true;
+  const shown = a.audio.shown();
+  await tick();
+  a.audio.runtimeFailed();
+  a.fireTimeouts();
+  await within(shown);
+  assert.ok(!a.reports.some((m) => /timed out/.test(m)), a.reports.join('|'));
+  const b = await attached({ suspend: () => never() });
+  b.state.visible = false;
+  const hid = b.audio.hidden();
+  await tick();
+  b.audio.runtimeFailed();
+  b.fireTimeouts();
+  await within(hid);
+  assert.ok(!b.reports.some((m) => /timed out/.test(m)), b.reports.join('|'));
+});
+
+test('a second hide while our suspend() is still pending does not call suspend() again', async () => {
+  const h = lateSuspend();
+  const r = await attached(h.opts);
+  r.state.visible = false;
+  const hid = r.audio.hidden();
+  await tick();
+  r.fireTimeouts();
+  await hid;
+  await r.audio.hidden();
+  assert.equal(r.log.filter((l) => l === 'suspend').length, 1);
+  h.finish();
+  await r.settle(); await r.settle();
+  assert.equal(r.ctx.state, 'suspended');
+  assert.equal(r.ring()[0], r.ring()[1], 'ring reset, context ours');
+});

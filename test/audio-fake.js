@@ -91,7 +91,7 @@ function rig(opts = {}) {
   function spTick() { if (sp.onaudioprocess) sp.onaudioprocess(spEvent()); }
   const audio = TH08Audio.create(env, host);
   return {
-    audio, log, state, ctx, sdl, sp, sdlHandler, worklets, fallbacks, reports, timers, modes, spTick,
+    audio, log, state, ctx, sdl, sp, sdlHandler, worklets, fallbacks, reports, timers, timeouts, modes, spTick,
     fireTimeouts() { for (const [id, f] of [...timeouts]) { timeouts.delete(id); f(); } },
     // The browser's audio side for `ms`: every live processor plays its 128-frame quanta
     // (while the context runs), SDL's ScriptProcessor asks for 1024 frames if it has a handler.
