@@ -135,12 +135,11 @@ var TH08Input = (function () {
       sample: sample,
       // Lets go of every key (keyboard and pad) and makes the pad wait for neutral again.
       lock: function () { releaseAll(); padLocked = true; },
-      releaseAll: releaseAll,
       held: function () { return Object.keys(count).map(Number).sort(function (a, b) { return a - b; }); }
     };
   }
 
-  return { classify: classify, create: create, choosePad: choosePad, OK: OK, BACK: BACK, MENU_HOLD_MS: MENU_HOLD_MS };
+  return { classify: classify, create: create, choosePad: choosePad, OK: OK, BACK: BACK };
 })();
 
 if (typeof module === 'object' && module.exports) module.exports = TH08Input;

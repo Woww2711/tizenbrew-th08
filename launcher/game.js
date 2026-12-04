@@ -118,26 +118,27 @@ var TH08Game = (function () {
   }
 
   // The audio banners: 'audio' is the "press OK" prompt, 'audio-fallback' the yellow bar after
-  // a worklet failure, 'audio-stuck' a context that did not run again after the page came back. Separate sources: ending the prompt never removes the fallback bar, and
-  // the fallback reason has its own /report kind (audio-path's 10 s limit must not eat it).
+  // a worklet failure, 'audio-stuck' a context that did not run again after the page came
+  // back. Separate sources: ending the prompt never removes the fallback bar, and the fallback
+  // reason has its own /report kind (audio-path's 10 s limit must not eat it).
   function audioNotices(banners, report) {
     var prompting = false;
+    function end() { prompting = false; banners.clear('audio'); }
     return {
-      prompt: function (failed) {
-        if (failed) return;
+      prompt: function () {
         prompting = true;
         banners.set('audio', 'warn', 'Âm thanh chưa bật — bấm OK trên remote.');
       },
-      running: function () { prompting = false; banners.clear('audio'); },
+      running: end,
       prompting: function () { return prompting; },
       // True when the next OK belongs to the prompt. A context that already runs makes the prompt
       // stale (SDL resumed on its own): it ends here, and OK is a normal key.
       holdsOk: function (ctxRunning) {
-        if (prompting && ctxRunning) { prompting = false; banners.clear('audio'); }
+        if (prompting && ctxRunning) end();
         return prompting;
       },
       onFallback: function (reason, ctxRunning) {
-        if (prompting && ctxRunning) { prompting = false; banners.clear('audio'); }
+        if (prompting && ctxRunning) end();
         banners.set('audio-fallback', 'warn', fallbackText(reason));
         report('audio-fallback', 'warn', String(reason));
       },
@@ -167,8 +168,8 @@ var Module = typeof document === 'undefined' ? null : (function () {
   var input = TH08Input.create(function (vk, on) { if (phase !== 'failed') Module._th08_web_set_key_state(vk, on); });
   var lines = [];                // the runtime's last output lines, sent with errors
   var stats = { reads: 0, readErrors: 0, readMaxMs: 0, readMs: 0, fps: [] };
-  var readBroken = false, padStart = false, showStats = false, padWarned = false;
-  var menu = null;               // null, or { items, at, confirm } while the launcher menu is open
+  var readBroken = false, padStart = false, showStats = false;
+  var menu = null;               // null, or { at, confirm, busy } while the launcher menu is open
 
   // Fire and forget, 3 s at most.
   function post(body) {
@@ -190,7 +191,7 @@ var Module = typeof document === 'undefined' ? null : (function () {
   // forgets it.
   function storage() { return window.localStorage; }
   function sdlRunning() { return !!(Module.SDL2 && Module.SDL2.audioContext && Module.SDL2.audioContext.state === 'running'); }
-  var notices = TH08Game.audioNotices(banners, function (kind, level, message) { report(kind, level, message); });
+  var notices = TH08Game.audioNotices(banners, report);
   var audio = TH08Audio.create(TH08Audio.browserEnv(), {
     sdl: function () { return Module.SDL2; },
     failed: function () { return phase === 'failed'; },
@@ -198,8 +199,8 @@ var Module = typeof document === 'undefined' ? null : (function () {
     choice: TH08Audio.readChoice(storage),
     onFallback: function (reason) { notices.onFallback(reason, sdlRunning()); },
     onModeChange: function () { if (menu && !menu.confirm) drawMenu(); },   // the label names what plays
-    onStuck: function (on) { notices.stuck(on); },
-    report: function (kind, level, message, data) { report(kind, level, message, data); }
+    onStuck: notices.stuck,
+    report: report
   });
   function toast(text) {
     var el = $('toast');
@@ -368,7 +369,7 @@ var Module = typeof document === 'undefined' ? null : (function () {
     setTimeout(function () {
       if (phase === 'failed') return;
       if (ctx.state === 'running') { report('audio', 'info', 'AudioContext resumed', { rate: ctx.sampleRate }); audio.ready(); return; }
-      notices.prompt(phase === 'failed');
+      notices.prompt();
       report('audio', 'warn', 'AudioContext ' + ctx.state + ' after resume()', { padStart: padStart });
     }, 1000);
   }

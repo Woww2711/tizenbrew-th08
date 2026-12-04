@@ -117,7 +117,7 @@ test('a fallback reason reaches /report even right after the attach report (own 
 
 test('the OK prompt ends when the context runs; the fallback bar then survives the next OK', () => {
   const r = noticeRig();
-  r.notices.prompt(false);
+  r.notices.prompt();
   assert.equal(r.notices.prompting(), true);
   assert.match(r.shown.top.text, /bấm OK/);
   r.notices.running();                              // SDL resumed on its own
@@ -133,30 +133,26 @@ test('the OK prompt ends when the context runs; the fallback bar then survives t
   assert.equal(r.shown.top, null);
 });
 
-test('a menu choice leaves the OK prompt alone; after an abort no prompt is shown', () => {
+test('a menu choice leaves the OK prompt alone', () => {
   const r = noticeRig();
-  r.notices.prompt(false);
+  r.notices.prompt();
   r.notices.chose();
   assert.equal(r.notices.prompting(), true);
-  const q = noticeRig();
-  q.notices.prompt(true);
-  assert.equal(q.notices.prompting(), false);
-  assert.equal(q.shown.top, undefined);
 });
 
 test('prompt up, SDL resumed by itself: the fallback bar shows at once and OK is not held', () => {
   const r = noticeRig();
-  r.notices.prompt(false);
+  r.notices.prompt();
   r.notices.onFallback('x', true);                  // visibilitychange -> worklet failed before any tick
   assert.equal(r.notices.prompting(), false);
   assert.match(r.shown.top.text, /^Âm thanh dùng đường cũ/);
   const q = noticeRig();
-  q.notices.prompt(false);
+  q.notices.prompt();
   assert.equal(q.notices.holdsOk(true), false);     // the context runs: OK goes to the game
   assert.equal(q.notices.prompting(), false);
   assert.equal(q.shown.top, null);
   const w = noticeRig();
-  w.notices.prompt(false);
+  w.notices.prompt();
   assert.equal(w.notices.holdsOk(false), true);     // really not running: the prompt takes the OK
   assert.equal(w.notices.prompting(), true);
   w.notices.onFallback('y', false);                 // prompt stays on top until the context runs
