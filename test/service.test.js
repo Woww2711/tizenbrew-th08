@@ -48,6 +48,7 @@ test('the only code exempt from ES5 is the AudioWorklet processor source in audi
   assert.equal(blocks.length, 1);
   // The block is exactly one statement, `var PROCESSOR_SOURCE = term + term + ...;`, where a term is a
   // string literal or one of the four fixed expressions that build the source: nothing else may hide in it.
+  assert.doesNotMatch(blocks[0], /[\r\u2028\u2029]/, 'the block uses only \\n line ends: JS ends a // comment at \\r, U+2028 and U+2029 too');
   const body = blocks[0].split('\n').filter((l) => l && !/^\s*\/\//.test(l)).join('\n');
   const str = "'(?:[^'\\\\\\n]|\\\\.)*'";
   const term = '(?:' + str + '|JSON\\.stringify\\((?:S|NAME)\\)|NO_MIN|readQuantum\\.toString\\(\\))';
