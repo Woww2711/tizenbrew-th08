@@ -46,8 +46,13 @@ test('the only code exempt from ES5 is the AudioWorklet processor source in audi
   const blocks = fs.readFileSync(path.join(ROOT, 'launcher/audio.js'), 'utf8').match(EXCEPTION);
   assert.ok(blocks, 'audio.js keeps its ES5-EXCEPTION-BEGIN/END markers');
   assert.equal(blocks.length, 1);
-  assert.match(blocks[0], /\n {2}var PROCESSOR_SOURCE = /);
-  assert.equal(blocks[0].match(/^ {2}var /gm).length, 1, 'one declaration: the source string');
+  // The block is exactly one statement, `var PROCESSOR_SOURCE = term + term + ...;`, where a term is a
+  // string literal or one of the four fixed expressions that build the source: nothing else may hide in it.
+  const body = blocks[0].split('\n').filter((l) => l && !/^\s*\/\//.test(l)).join('\n');
+  const str = "'(?:[^'\\\\\\n]|\\\\.)*'";
+  const term = '(?:' + str + '|JSON\\.stringify\\((?:S|NAME)\\)|NO_MIN|readQuantum\\.toString\\(\\))';
+  assert.match(body, new RegExp('^ {2}var PROCESSOR_SOURCE = ' + term + '(?:\\s*\\+\\s*' + term + ')*;$'),
+    'the block holds only the PROCESSOR_SOURCE declaration');
 });
 
 test('the pages expect the version in package.json', () => {
