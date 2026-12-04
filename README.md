@@ -68,8 +68,9 @@ AudioWorklet. When the page is hidden (Home, standby) on the AudioWorklet path, 
 stops feeding the queue, pauses the sound and drops the queued audio; it is refilled before the
 sound plays again. On the old path (SP) the sound behaves as in 0.0.4: SDL handles it. If the
 TV does not pause the sound within 2 s, the launcher leaves it as it is (it may keep playing
-while the page is hidden) and does not ask for the pause again; when the page is shown again,
-the normal path runs.
+while the page is hidden) and does not ask again while that first request is still pending. If
+the pause lands later, the sound is paused and the queue emptied as usual; when the page is
+shown again, the normal path runs.
 
 - **Menu → "Âm thanh: AudioWorklet / đường cũ (SP)"** names the path that plays and switches to
 the other one live; the choice is kept for the next start (if the browser storage works;
