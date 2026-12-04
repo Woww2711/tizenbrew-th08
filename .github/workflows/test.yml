@@ -1,0 +1,34 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # 26: development. 18.18.2: the Node that runs service.js inside TizenBrew on the TV.
+        node: ['26', '18.18.2']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - name: service.js matches src/service/
+        run: |
+          node tools/build-service.mjs
+          git diff --exit-code service.js
+      # The shell expands the glob: Node 18's --test does not take a quoted glob.
+      - name: Tests
+        if: matrix.node != '18.18.2'
+        run: node --test test/*.test.js
+      - name: Tests (Node 18 needs unref'd servers, see test/node18-unref.js)
+        if: matrix.node == '18.18.2'
+        run: node --require ./test/node18-unref.js --test test/*.test.js
+      # Inline scripts in the HTML pages are checked by test/service.test.js instead.
+      - name: TV code parses as ES5
+        if: matrix.node == '26'
+        run: npx --yes es-check@9.9.0 es5 service.js launcher/*.js
