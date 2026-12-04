@@ -308,3 +308,71 @@ test('a second hide while our suspend() is still pending does not call suspend()
   assert.equal(r.ctx.state, 'suspended');
   assert.equal(r.ring()[0], r.ring()[1], 'ring reset, context ours');
 });
+
+test('a resume rejecting late, after the runtime failed, reports nothing', async () => {
+  let reject;
+  const r = await attached({ resume: () => new Promise((_, rej) => { reject = rej; }) });
+  r.state.visible = false; await r.audio.hidden();
+  r.state.visible = true;
+  const shown = r.audio.shown();
+  await tick();
+  r.fireTimeouts();                                     // the resume timed out
+  await shown;
+  r.audio.runtimeFailed();
+  r.reports.length = 0;
+  reject(new Error('late boom'));
+  await tick(); await tick();
+  assert.deepEqual(r.reports, []);
+});
+
+test('a suspend rejecting after the menu chose SP reports nothing', async () => {
+  let reject;
+  const r = await attached({ suspend: () => new Promise((_, rej) => { reject = rej; }) });
+  r.state.visible = false;
+  const hid = r.audio.hidden();
+  await tick();
+  const sp = r.audio.setMode('sp');
+  reject(new Error('late boom'));
+  await hid; await sp;
+  assert.ok(!r.reports.some((m) => /suspend failed/.test(m)), r.reports.join('|'));
+  assert.equal(r.audio.mode(), 'sp');
+});
+
+test('a cancelled probe is no error: node gone and back before it is handled, nothing is broken, the next ready() attaches', async () => {
+  const r = rig();
+  r.audio.ready();
+  await tick(); await tick();                           // the probe waits
+  const node = r.sdl.audio.scriptProcessorNode;
+  r.sdl.audio.scriptProcessorNode = undefined;
+  r.audio.ready();                                      // cancels the probe
+  r.sdl.audio.scriptProcessorNode = node;               // back before the cancellation is handled
+  await tick(); await tick();
+  assert.deepEqual(r.fallbacks, [], 'no banner');
+  assert.equal(r.audio.stats(false).broken, null);
+  r.audio.ready();
+  await r.settle(); await r.settle();
+  assert.equal(r.audio.mode(), 'worklet');
+});
+
+test('a late suspend while SDL\'s node is absent keeps the context ours; the show resumes it and plays', async () => {
+  const h = lateSuspend();
+  const r = await attached(h.opts);
+  r.state.visible = false;
+  const hid = r.audio.hidden();
+  await tick();
+  r.fireTimeouts();
+  await hid;
+  const node = r.sdl.audio.scriptProcessorNode;
+  r.sdl.audio.scriptProcessorNode = undefined;
+  h.finish();
+  await r.settle(); await r.settle();
+  r.sdl.audio.scriptProcessorNode = node;
+  r.state.visible = true;
+  r.log.length = 0;
+  await r.audio.shown();
+  assert.ok(r.log.includes('resume'), r.log.join('|'));
+  assert.equal(r.ctx.state, 'running');
+  const played = [];
+  for (let i = 0; i < 20; i++) { played.push(...r.audioRuns(20)); r.pump(); }
+  assert.ok(played.length > 10000 && played.every((v, i) => v === played[0] + i));
+});

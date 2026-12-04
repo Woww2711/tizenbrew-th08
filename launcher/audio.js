@@ -121,7 +121,7 @@ var TH08Audio = (function () {
     var active = 'sp';           // who calls SDL's handler: 'sp' (its ScriptProcessor), 'worklet', 'off'
     var broken = null;           // why the worklet fell back: no new attempt until the menu asks
     var gen = 0, queue = Promise.resolve(), attachQueued = false, resumeQueued = false, restartQueued = false;
-    var probe = null;            // { node, handler, look, timer, reject }: a channel probe in flight
+    var probe = null;            // { node, handler, look, timer, cancel }: a channel probe in flight
     var pendResume = null;       // { ctx }: our resume() that has not settled; a late settle only counts
                                  // for this exact command
     var pendSuspend = null;      // { ctx }: the same for our suspend()
@@ -146,7 +146,7 @@ var TH08Audio = (function () {
       probe = null;
       env.clearTimeout(q.timer);
       if (q.node.onaudioprocess === q.look) q.node.onaudioprocess = q.handler;
-      q.reject(new Error('probe cancelled'));
+      q.cancel();                                  // not an error: the attach sees null and does nothing
     }
     // The answer of a promise or a timeout, whichever comes first. The promise is not cancelled.
     function timed(p, ms) {
@@ -154,6 +154,11 @@ var TH08Audio = (function () {
         var t = env.setTimeout(function () { reject(new Error('timed out after ' + (ms / 1000) + ' s')); }, ms);
         p.then(function (v) { env.clearTimeout(t); resolve(v); }, function (e) { env.clearTimeout(t); reject(e); });
       });
+    }
+    // Reports from a command that settles late: dropped once the plan changed (gen) or the
+    // runtime failed.
+    function lateReport(my, level, message) {
+      if (my === gen && active !== 'off') host.report('audio-path', level, message);
     }
     function setActive(m) { if (active !== m) { active = m; onMode(m); } }
     function enqueue(op) {
@@ -192,7 +197,7 @@ var TH08Audio = (function () {
           return handler.call(this, e);
         }
         node.onaudioprocess = look;
-        probe = { node: node, ctx: ctx, handler: handler, look: look, reject: reject, timer: env.setTimeout(function () {
+        probe = { node: node, ctx: ctx, handler: handler, look: look, cancel: function () { resolve(null); }, timer: env.setTimeout(function () {
           probe = null;
           if (node.onaudioprocess === look) node.onaudioprocess = handler;
           reject(new Error('no ScriptProcessor callback within 2 s'));
@@ -404,12 +409,15 @@ var TH08Audio = (function () {
       stopPump(b);
       var ctx = b.ctx;
       if (ctx.state !== 'running') { emptyRing(b); return; }
-      if (pendSuspend && pendSuspend.ctx === ctx) return;   // already on its way
+      // On a context whose suspend() is still pending (even after its timeout) we never call
+      // suspend() again: a hung one would hang again. Consequence: that context may keep
+      // running while the page is hidden.
+      if (pendSuspend && pendSuspend.ctx === ctx) return;
       var tok = pendSuspend = { ctx: ctx }, my = gen, p = ctx.suspend(), late = false;
       return new Promise(function (resolve) {
         var t = env.setTimeout(function () {
           late = true;
-          if (my === gen && active !== 'off') host.report('audio-path', 'warn', 'suspend timed out');
+          lateReport(my, 'warn', 'suspend timed out');
           resolve();
         }, SUSPEND_MS);
         p.then(function () {
@@ -427,7 +435,7 @@ var TH08Audio = (function () {
         }, function (e) {
           env.clearTimeout(t);
           if (pendSuspend === tok) pendSuspend = null;
-          if (!late) host.report('audio-path', 'warn', 'suspend failed: ' + msg(e));
+          if (!late) lateReport(my, 'warn', 'suspend failed: ' + msg(e));
           resolve();
         });
       });
@@ -439,8 +447,8 @@ var TH08Audio = (function () {
       enqueue(function () {
         if (pendSuspend !== tok) return;
         pendSuspend = null;
-        var cur = parts(), ctx = tok.ctx;
-        if (active === 'off' || !cur || cur.ctx !== ctx) return;
+        var sdl = host.sdl(), ctx = tok.ctx;       // SDL's context itself: its node may be absent for a moment
+        if (active === 'off' || !sdl || sdl.audioContext !== ctx) return;
         suspended = ctx;
         var b = bridge;
         if (ctx.state === 'suspended' && b && b.ctx === ctx) { stopPump(b); emptyRing(b); }
@@ -482,12 +490,12 @@ var TH08Audio = (function () {
         }, function (e) {
           if (pendResume !== tok) return;
           pendResume = null;
-          host.report('audio-path', 'warn', 'resume failed: ' + msg(e));
+          lateReport(my, 'warn', 'resume failed: ' + msg(e));
         });
         return new Promise(function (resolve) {
           var t = env.setTimeout(function () {
             late = true;
-            if (my === gen && active !== 'off') host.report('audio-path', 'warn', 'resume timed out');
+            lateReport(my, 'warn', 'resume timed out');
             resolve();
           }, RESUME_MS);
           p.then(function () { env.clearTimeout(t); go(); resolve(); }, function () { env.clearTimeout(t); resolve(); });
