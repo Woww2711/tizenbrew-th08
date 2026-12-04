@@ -1,20 +1,10 @@
 'use strict';
-// 0.0.5 final fixes: the stuck-resume notice, one resume path, abort during the show prefill,
-// a probe timeout on a context that stopped.
+// The stuck-resume notice, the one resume path, an abort during the show prefill, a probe
+// timeout on a context that stopped.
 const test = require('node:test');
 const assert = require('node:assert');
-const { rig } = require('./audio-fake.js');
+const { rig, attached, tick, never, within } = require('./audio-fake.js');
 
-const tick = () => new Promise((res) => setTimeout(res, 0));
-const never = () => new Promise(() => {});
-const within = (p, ms = 50) => Promise.race([p.then(() => 'done'), new Promise((res) => setTimeout(() => res('hung'), ms))]);
-
-async function attached(opts) {
-  const r = rig(opts);
-  r.audio.ready();
-  await r.settle();
-  return r;
-}
 // Hidden (ours, suspended), then shown with a resume() that hangs; the launcher's 1 s tick
 // (ready()) lands before the 2 s resume timeout.
 async function hungAfterTick() {

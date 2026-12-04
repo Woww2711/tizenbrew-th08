@@ -1,6 +1,6 @@
 'use strict';
-// Fakes for test/audio-switch.test.js: SDL (its ScriptProcessor and handler), an
-// AudioContext, AudioWorkletNodes that run the real processor source, timers.
+// Fakes and helpers for the test/audio-switch*.test.js files: SDL (its ScriptProcessor and
+// handler), an AudioContext, AudioWorkletNodes that run the real processor source, timers.
 const TH08Audio = require('../launcher/audio.js');
 
 function loadProcessor() {
@@ -124,4 +124,18 @@ function rig(opts = {}) {
   };
 }
 
-module.exports = { rig };
+const PREFILL = ['handler', 'handler', 'handler', 'handler'];   // 4 × 1024 = TARGET
+const tick = () => new Promise((res) => setTimeout(res, 0));
+const never = () => new Promise(() => {});
+// 'done' if p settles within ms, else 'hung'.
+const within = (p, ms = 50) => Promise.race([p.then(() => 'done'), new Promise((res) => setTimeout(() => res('hung'), ms))]);
+// A rig with the worklet attached (by default: a running context, SDL in stereo). Tests that
+// must step in during the attach use rig() themselves.
+async function attached(opts) {
+  const r = rig(opts);
+  r.audio.ready();
+  await r.settle();
+  return r;
+}
+
+module.exports = { rig, attached, PREFILL, tick, never, within };

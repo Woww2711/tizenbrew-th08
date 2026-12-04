@@ -2,18 +2,10 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const TH08Audio = require('../launcher/audio.js');
-const { rig } = require('./audio-fake.js');
+const { rig, attached, PREFILL } = require('./audio-fake.js');
 
 const { S, TARGET } = TH08Audio;
-const PREFILL = ['handler', 'handler', 'handler', 'handler'];   // 4 × 1024 = TARGET
 const noSp = (log) => log.filter((l) => l !== 'handler (sp)');   // SDL's own callbacks while it plays
-
-async function attached(opts) {
-  const r = rig(opts);
-  r.audio.ready();
-  await r.settle();
-  return r;
-}
 
 test('attach order: channel count seen, worklet made, SDL\'s ScriptProcessor off, prefill, plugged in with a fade, pump', async () => {
   const r = await attached();

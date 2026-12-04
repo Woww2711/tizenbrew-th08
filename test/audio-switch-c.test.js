@@ -1,19 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { rig } = require('./audio-fake.js');
-
-const PREFILL = ['handler', 'handler', 'handler', 'handler'];
-const tick = () => new Promise((res) => setTimeout(res, 0));
-const never = () => new Promise(() => {});
-const within = (p, ms = 50) => Promise.race([p.then(() => 'done'), new Promise((res) => setTimeout(() => res('hung'), ms))]);
-
-async function attached(opts) {
-  const r = rig(opts);
-  r.audio.ready();
-  await r.settle();
-  return r;
-}
+const { rig, attached, PREFILL, tick, never, within } = require('./audio-fake.js');
 
 test('a context someone else suspended and resumed later: ready() restarts the pump, frames in order', async () => {
   const r = await attached();
@@ -43,12 +31,13 @@ test('resume() that never settles does not wedge the queue: a switch to SP still
   assert.ok(r.reports.some((m) => /resume timed out/.test(m)), r.reports.join('|'));
   r.log.length = 0;
   assert.equal(await within(r.audio.setMode('sp')), 'done');
-  assert.deepEqual(r.log.filter((l) => l !== 'resume'), ['pump stopped', 'post stop', 'worklet unplugged', 'gain unplugged', 'sp→speakers'].filter((l) => l !== 'pump stopped'));
+  assert.deepEqual(r.log.filter((l) => l !== 'resume'), ['post stop', 'worklet unplugged', 'gain unplugged', 'sp→speakers'],
+    'the pump stopped at the hide already');
   assert.equal(r.sp.onaudioprocess, r.sdlHandler);
   assert.equal(r.audio.mode(), 'sp');
 });
 
-test('resume(): called again only after the earlier one was rejected', async () => {
+test('a resume() that hangs is not called again while it is pending', async () => {
   const r = await attached({ resume: never });
   r.state.visible = false; await r.audio.hidden();
   r.state.visible = true;

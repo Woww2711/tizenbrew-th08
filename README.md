@@ -140,6 +140,7 @@ Windows prompt for Windows PowerShell, or an Allow rule for TCP 8765 from the TV
 Node 26, no dependencies. `service.js` is generated from `src/service/*.js`.
 
     npm test                     # build service.js and run the tests
+    npx --yes es-check@9.9.0 es5 service.js launcher/*.js    # the TV code parses as ES5 (as CI)
 
 `test/pc-server.test.js` runs `pc/serve-th08-data.ps1` under Windows PowerShell from WSL
 (skipped elsewhere). Try the whole flow in a desktop browser (each in its own terminal):

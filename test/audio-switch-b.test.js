@@ -2,17 +2,9 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const TH08Audio = require('../launcher/audio.js');
-const { rig } = require('./audio-fake.js');
+const { rig, attached, PREFILL } = require('./audio-fake.js');
 
 const { S } = TH08Audio;
-const PREFILL = ['handler', 'handler', 'handler', 'handler'];
-
-async function attached(opts) {
-  const r = rig(opts);
-  r.audio.ready();
-  await r.settle();
-  return r;
-}
 
 test('a throw because the runtime failed: everything stops, SDL is never called again', async () => {
   const r = await attached({ handler(e, st) { if (st.armed) { st.failed = true; throw new Error('RuntimeError: Aborted'); } } });

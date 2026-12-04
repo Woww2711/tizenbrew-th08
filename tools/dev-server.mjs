@@ -1,5 +1,6 @@
 // Static server for trying pages in a desktop browser: serves <dir> on 127.0.0.1:<port>
-// with COOP/COEP so the page is cross-origin isolated like a file:// page on the TV.
+// with COOP/COEP: cross-origin isolated, so the desktop page gets SharedArrayBuffer (the TV
+// gives a file:// page SharedArrayBuffer without isolation).
 // Usage: node tools/dev-server.mjs <dir> <port>
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
