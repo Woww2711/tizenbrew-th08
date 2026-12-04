@@ -10,7 +10,7 @@ var zlib = require('zlib');
 var urlLib = require('url');
 var childProcess = require('child_process');
 
-var VERSION = '0.0.4';
+var VERSION = '0.0.5';
 var PORT = Number(process.env.TH08_PORT) || 8790;
 var BUILD_URL = process.env.TH08_BUILD_URL ||
   'https://github.com/N0zoM1z0/th08-web/releases/download/v0.1.0/th08-web-v0.1.0.tar.gz';
@@ -20,7 +20,7 @@ var BUILD_FILES = ['th08-web.js', 'th08-web.wasm'];
 // The module's own launcher files, copied into build/ next to the runtime.
 var LAUNCHER_BASE = process.env.TH08_LAUNCHER_BASE ||
   'https://cdn.jsdelivr.net/gh/Woww2711/tizenbrew-th08@' + VERSION + '/launcher/';
-var LAUNCHER_FILES = ['launcher.html', 'saves.js', 'remote-file.js', 'input.js', 'game.js'];
+var LAUNCHER_FILES = ['launcher.html', 'saves.js', 'remote-file.js', 'input.js', 'audio.js', 'game.js'];
 var RETAIL_FILES = ['th08.dat', 'thbgm.dat'];
 var MAX_DAT_SIZE = 1073741824;  // 1 GiB: a manifest size above this is refused (thbgm.dat is 429 MiB)
 // Copying the game data (37-setup.js). The reserve stays free after the staged copy: TV free

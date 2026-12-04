@@ -10,7 +10,7 @@ test('the game starts only with a ready service of this version that names both 
   assert.deepEqual(TH08Game.startCheck({ version: VERSION, ready: true, state: 'ready', files }),
     { sizes: { 'th08.dat': 46838025, 'thbgm.dat': 449961024 } });
   assert.match(TH08Game.startCheck(null).error, /^Service không trả lời/);
-  assert.match(TH08Game.startCheck({ version: '0.0.3', ready: true, files }).error, /bản 0\.0\.3, trang là bản 0\.0\.4/);
+  assert.match(TH08Game.startCheck({ version: '0.0.3', ready: true, files }).error, /bản 0\.0\.3, trang là bản 0\.0\.5/);
   assert.match(TH08Game.startCheck({ version: VERSION, ready: false, state: 'installing', files }).error, /chưa sẵn sàng \(installing\)/);
   assert.match(TH08Game.startCheck({ version: VERSION, ready: false, state: 'ready', dataReady: false, files: [] }).error, /^Chưa có dữ liệu game/);
   assert.match(TH08Game.startCheck({ version: VERSION, ready: true, files: files.slice(0, 1) }).error, /không báo dữ liệu game/);

@@ -66,7 +66,7 @@ function syntheticByte(i) {
   return i % 251;
 }
 
-const BUILD_FILES = ['th08-web.js', 'th08-web.wasm', 'launcher.html', 'saves.js', 'remote-file.js', 'input.js', 'game.js'];
+const BUILD_FILES = ['th08-web.js', 'th08-web.wasm', 'launcher.html', 'saves.js', 'remote-file.js', 'input.js', 'audio.js', 'game.js'];
 
 function sha256(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');

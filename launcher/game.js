@@ -3,7 +3,7 @@
 // upstream th08-web.html v0.1.0: th08.dat is read whole into the runtime's heap, thbgm.dat is
 // range-read on demand, both through the module service (RemoteFile). Saves: launcher/saves.js.
 // No crossOriginIsolated gate: the TV gives file:// pages SharedArrayBuffer without it.
-var PAGE_VERSION = '0.0.4';
+var PAGE_VERSION = '0.0.5';
 var SERVICE = 'http://127.0.0.1:8790';
 
 var TH08Game = (function () {

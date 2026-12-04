@@ -14,7 +14,7 @@ const BUILD = makeTarGz({
   'th08-web.wasm': Buffer.from([0, 97, 115, 109])
 });
 const BUILD_SHA = crypto.createHash('sha256').update(BUILD).digest('hex');
-const LAUNCHER = ['launcher.html', 'saves.js', 'remote-file.js', 'input.js', 'game.js'];
+const LAUNCHER = ['launcher.html', 'saves.js', 'remote-file.js', 'input.js', 'audio.js', 'game.js'];
 
 // Serves /build.tar.gz (also via a redirect) and /launcher/<file>.
 let fixture;
