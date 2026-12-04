@@ -25,23 +25,26 @@ test('service.js loads in a TizenBrew-like sandbox and reports its version', asy
   } finally { svc.onStop(); await dead.close(); }
 });
 
+// Every file that runs on the TV, shared by the ES5 test and the exemption pin.
+const TV_FILES = fs.readdirSync(path.join(ROOT, 'src', 'service')).map((f) => path.join('src', 'service', f))
+  .concat(['launcher/remote-file.js', 'launcher/saves.js', 'launcher/input.js', 'launcher/audio.js', 'launcher/game.js',
+    'launcher/launcher.html', 'app/index.html'])
+  .filter((f) => fs.existsSync(path.join(ROOT, f)));
+
 test('code that runs on the TV uses ES5 syntax', () => {
-  const files = fs.readdirSync(path.join(ROOT, 'src', 'service')).map((f) => path.join('src', 'service', f))
-    .concat(['launcher/remote-file.js', 'launcher/saves.js', 'launcher/input.js', 'launcher/audio.js', 'launcher/game.js',
-      'launcher/launcher.html', 'app/index.html'])
-    .filter((f) => fs.existsSync(path.join(ROOT, f)));
-  for (const f of files) {
+  for (const f of TV_FILES) {
     const code = fs.readFileSync(path.join(ROOT, f), 'utf8').replace(EXCEPTION, '').replace(/\/\/.*$/gm, '');
     assert.doesNotMatch(code, /=>|\blet\s|\bconst\s|`|\?\.|\bclass\s/, f);
   }
 });
 
 test('the only code exempt from ES5 is the AudioWorklet processor source in audio.js', () => {
-  for (const f of ['launcher/remote-file.js', 'launcher/saves.js', 'launcher/input.js', 'launcher/game.js',
-    'launcher/launcher.html', 'app/index.html']) {
+  assert.ok(TV_FILES.includes('launcher/audio.js'));
+  for (const f of TV_FILES.filter((x) => x !== 'launcher/audio.js')) {
     assert.doesNotMatch(fs.readFileSync(path.join(ROOT, f), 'utf8'), /ES5-EXCEPTION/, f);
   }
   const blocks = fs.readFileSync(path.join(ROOT, 'launcher/audio.js'), 'utf8').match(EXCEPTION);
+  assert.ok(blocks, 'audio.js keeps its ES5-EXCEPTION-BEGIN/END markers');
   assert.equal(blocks.length, 1);
   assert.match(blocks[0], /\n {2}var PROCESSOR_SOURCE = /);
   assert.equal(blocks[0].match(/^ {2}var /gm).length, 1, 'one declaration: the source string');
