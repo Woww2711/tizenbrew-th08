@@ -77,6 +77,25 @@ test('pad presses act only while the page is focused and visible', () => {
   assert.equal(TH08Game.padAction('loading', false, info(['a']), true), null);
 });
 
+test('the overlay names the audio path and, for the worklet, the underrun bursts', () => {
+  assert.equal(TH08Game.audioLine({ mode: 'worklet', bursts: 2, missing: 300, longest: 3, minFill: 1920 }),
+    'âm thanh: thiếu 2 đợt (300 mẫu), dài nhất 3, đệm thấp nhất 1920');
+  assert.equal(TH08Game.audioLine({ mode: 'worklet', bursts: 0, missing: 0, longest: 0, minFill: null }),
+    'âm thanh: thiếu 0 đợt (0 mẫu), dài nhất 0, đệm thấp nhất ?');
+  assert.equal(TH08Game.audioLine({ mode: 'sp', broken: null }), 'âm thanh: đường cũ (SP)');
+  assert.equal(TH08Game.audioLine({ mode: 'off', broken: null }), 'âm thanh: tắt');
+});
+
+test('the menu names the path that plays; the fallback bar gives a short reason', () => {
+  assert.equal(TH08Game.audioMenuLabel('worklet'), 'Âm thanh: AudioWorklet');
+  assert.equal(TH08Game.audioMenuLabel('sp'), 'Âm thanh: đường cũ (SP)');
+  assert.equal(TH08Game.audioMenuLabel('off'), 'Âm thanh: đường cũ (SP)');
+  assert.equal(TH08Game.fallbackText('processorerror'),
+    'Âm thanh dùng đường cũ (có thể rè). AudioWorklet không chạy được: processorerror');
+  const long = TH08Game.fallbackText('addModule: ' + 'x'.repeat(100));
+  assert.equal(long, 'Âm thanh dùng đường cũ (có thể rè). AudioWorklet không chạy được: addModule: ' + 'x'.repeat(48) + '…');
+});
+
 test('after an abort (failed) the pad A reloads; other phases keep ignoring it', () => {
   const info = (pressed) => ({ pressed, menu: false });
   assert.deepEqual(TH08Game.padAction('failed', false, info(['a']), true), { reload: true });

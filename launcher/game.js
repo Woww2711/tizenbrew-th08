@@ -3,6 +3,7 @@
 // upstream th08-web.html v0.1.0: th08.dat is read whole into the runtime's heap, thbgm.dat is
 // range-read on demand, both through the module service (RemoteFile). Saves: launcher/saves.js.
 // No crossOriginIsolated gate: the TV gives file:// pages SharedArrayBuffer without it.
+// SDL's audio plays through an AudioWorklet (launcher/audio.js) unless the menu says otherwise.
 var PAGE_VERSION = '0.0.5';
 var SERVICE = 'http://127.0.0.1:8790';
 
@@ -101,8 +102,24 @@ var TH08Game = (function () {
     return info.menu ? { openMenu: true } : null;
   }
 
+  // The audio part of the on-screen numbers, from TH08Audio's stats().
+  function audioLine(s) {
+    if (s.mode !== 'worklet') return 'âm thanh: ' + (s.mode === 'off' ? 'tắt' : 'đường cũ (SP)');
+    return 'âm thanh: thiếu ' + s.bursts + ' đợt (' + s.missing + ' mẫu), dài nhất ' + s.longest +
+      ', đệm thấp nhất ' + (s.minFill === null ? '?' : s.minFill);
+  }
+  // The menu's audio item names the path that plays now (TH08Audio's mode()).
+  function audioMenuLabel(mode) { return 'Âm thanh: ' + (mode === 'worklet' ? 'AudioWorklet' : 'đường cũ (SP)'); }
+  // The yellow bar after a worklet failure, with the reason cut to 60 characters.
+  function fallbackText(reason) {
+    var r = String(reason);
+    if (r.length > 60) r = r.slice(0, 59) + '…';
+    return 'Âm thanh dùng đường cũ (có thể rè). AudioWorklet không chạy được: ' + r;
+  }
+
   return { createReporter: createReporter, startCheck: startCheck, stallWatch: stallWatch, fpsMeter: fpsMeter,
-    createBanners: createBanners, padAction: padAction };
+    createBanners: createBanners, padAction: padAction, audioLine: audioLine, audioMenuLabel: audioMenuLabel,
+    fallbackText: fallbackText };
 })();
 
 if (typeof module === 'object' && module.exports) module.exports = TH08Game;
@@ -116,7 +133,7 @@ var Module = typeof document === 'undefined' ? null : (function () {
   // After an abort the runtime is gone: nothing may call into it any more.
   var input = TH08Input.create(function (vk, on) { if (phase !== 'failed') Module._th08_web_set_key_state(vk, on); });
   var lines = [];                // the runtime's last output lines, sent with errors
-  var stats = { reads: 0, readErrors: 0, readMaxMs: 0, readMs: 0, fps: [], audio: null };
+  var stats = { reads: 0, readErrors: 0, readMaxMs: 0, readMs: 0, fps: [] };
   var readBroken = false, audioPrompt = false, padStart = false, showStats = false, padWarned = false;
   var menu = null;               // null, or { items, at, confirm } while the launcher menu is open
 
@@ -134,6 +151,19 @@ var Module = typeof document === 'undefined' ? null : (function () {
     b.className = top ? top.kind : '';
     b.textContent = top ? top.text : '';
     b.hidden = !top;
+  });
+  // SDL's audio: the AudioWorklet (default) or SDL's own ScriptProcessor (menu, or after a
+  // worklet failure). The menu's choice is kept in localStorage; storage that fails only
+  // forgets it.
+  function storage() { return window.localStorage; }
+  var audio = TH08Audio.create(TH08Audio.browserEnv(), {
+    sdl: function () { return Module.SDL2; },
+    failed: function () { return phase === 'failed'; },
+    visible: function () { return document.visibilityState === 'visible'; },
+    choice: TH08Audio.readChoice(storage),
+    onFallback: function (reason) { banners.set('audio', 'warn', TH08Game.fallbackText(reason)); },
+    onModeChange: function () { if (menu && !menu.confirm) drawMenu(); },   // the label names what plays
+    report: function (kind, level, message, data) { report(kind, level, message, data); }
   });
   function toast(text) {
     var el = $('toast');
@@ -292,11 +322,14 @@ var Module = typeof document === 'undefined' ? null : (function () {
       else report('audio', 'warn', 'SDL created no AudioContext within 15 s');
       return;
     }
-    measureAudio(sdl);
-    if (ctx.state === 'running') { report('audio', 'info', 'AudioContext running', { rate: ctx.sampleRate, padStart: padStart }); return; }
+    if (ctx.state === 'running') {
+      report('audio', 'info', 'AudioContext running', { rate: ctx.sampleRate, padStart: padStart });
+      audio.ready();
+      return;
+    }
     ctx.resume();
     setTimeout(function () {
-      if (ctx.state === 'running') { report('audio', 'info', 'AudioContext resumed', { rate: ctx.sampleRate }); return; }
+      if (ctx.state === 'running') { report('audio', 'info', 'AudioContext resumed', { rate: ctx.sampleRate }); audio.ready(); return; }
       audioPrompt = true;
       banners.set('audio', 'warn', 'Âm thanh chưa bật — bấm OK trên remote.');
       report('audio', 'warn', 'AudioContext ' + ctx.state + ' after resume()', { padStart: padStart });
@@ -309,32 +342,16 @@ var Module = typeof document === 'undefined' ? null : (function () {
       audioPrompt = false;
       banners.clear('audio');
       report('audio', 'info', 'AudioContext running after OK');
+      audio.ready();
     });
-  }
-
-  // Counts SDL audio callbacks that came more than 1.5 buffers after the previous one. It
-  // shows main-thread stalls, not every cause of a crackle (the output path is not seen here).
-  function measureAudio(sdl, tries) {
-    var node = sdl.audio && sdl.audio.scriptProcessorNode;
-    if (!node) { if ((tries || 0) < 50) setTimeout(function () { measureAudio(sdl, (tries || 0) + 1); }, 200); return; }
-    var inner = node.onaudioprocess, budget = node.bufferSize / sdl.audioContext.sampleRate * 1000;
-    var a = stats.audio = { calls: 0, late: 0, maxGapMs: 0, bufferMs: Math.round(budget * 10) / 10, last: 0 };
-    node.onaudioprocess = function (e) {
-      var t = performance.now();
-      if (a.last) {
-        var gap = t - a.last;
-        if (gap > a.maxGapMs) a.maxGapMs = gap;
-        if (gap > budget * 1.5) a.late++;
-      }
-      a.last = t;
-      a.calls++;
-      return inner.call(this, e);
-    };
   }
 
   var stall = TH08Game.stallWatch(15000), fps = TH08Game.fpsMeter(), ticks = 0;
   function tick() {
-    if (phase === 'failed') return;               // the runtime aborted: no calls into it
+    if (phase === 'failed') {                     // the runtime aborted: no calls into it
+      if (showStats) $('fps').textContent = 'Game đã dừng · ' + TH08Game.audioLine(audio.stats(false));
+      return;
+    }
     ticks++;
     var visible = document.visibilityState === 'visible';
     var snap = Module._th08_web_get_frame_snapshot();
@@ -342,9 +359,10 @@ var Module = typeof document === 'undefined' ? null : (function () {
     if (visible && f !== null) stats.fps.push(f);
     // On the TV this is the only view of the numbers (the service answers 127.0.0.1 only).
     if (showStats && f !== null) {
-      $('fps').textContent = Math.round(f) + ' fps · âm thanh trễ ' + (stats.audio ? stats.audio.late : '?') +
-        ' lần · đọc nhạc lỗi ' + stats.readErrors + ', chậm nhất ' + stats.readMaxMs + ' ms (trong phút này)';
+      $('fps').textContent = Math.round(f) + ' fps · ' + TH08Game.audioLine(audio.stats(false)) +
+        ' · đọc nhạc lỗi ' + stats.readErrors + ', chậm nhất ' + stats.readMaxMs + ' ms (trong phút này)';
     }
+    if (phase === 'running') audio.ready();      // attaches once SDL has opened its audio
     if (ticks % 2 === 0) tracker.checkConfig();
     if (ticks % 60 === 0) minuteReport();
     if (phase === 'running' && stall(snap, Date.now(), visible)) {
@@ -358,22 +376,19 @@ var Module = typeof document === 'undefined' ? null : (function () {
   function minuteReport() {
     var list = stats.fps.splice(0), sum = 0, min = Infinity;
     list.forEach(function (x) { sum += x; if (x < min) min = x; });
-    var a = stats.audio;
     report('minute', 'info', 'fps ' + (list.length ? (sum / list.length).toFixed(1) : '?'), {
       fps: list.length ? Math.round(sum / list.length * 10) / 10 : null, minFps: list.length ? Math.round(min) : null,
       reads: stats.reads, readErrors: stats.readErrors, readMaxMs: stats.readMaxMs,
       readAvgMs: stats.reads ? Math.round(stats.readMs / stats.reads) : null,
-      audio: a ? { calls: a.calls, late: a.late, maxGapMs: Math.round(a.maxGapMs), bufferMs: a.bufferMs } : null,
-      saves: tracker.view() });
+      audio: audio.stats(true), saves: tracker.view() });
     stats.reads = 0; stats.readErrors = 0; stats.readMaxMs = 0; stats.readMs = 0;
-    if (a) { a.calls = 0; a.late = 0; a.maxGapMs = 0; }
   }
 
   // The launcher menu (hold Select 2 s, or F2): numbers on screen, and a service test
   // (stop the service while music plays: the next music read must show the banner), which
   // has its own confirmation. Opening and closing it lets go of every key; the pad then
   // waits for neutral.
-  var MENU_ITEMS = ['stats', 'service', 'close'];
+  var MENU_ITEMS = ['stats', 'audio', 'service', 'close'];
   function drawMenu() {
     var d = $('dialog');
     d.hidden = false;
@@ -381,7 +396,8 @@ var Module = typeof document === 'undefined' ? null : (function () {
       d.textContent = 'Thử lỗi: dừng service (POST /shutdown) khi nhạc đang chạy?\n\nA / OK: dừng · B / Back: hủy';
       return;
     }
-    var labels = { stats: (showStats ? 'Ẩn' : 'Hiện') + ' số đo (fps, âm thanh trễ, đọc nhạc)',
+    var labels = { stats: (showStats ? 'Ẩn' : 'Hiện') + ' số đo (fps, âm thanh, đọc nhạc)',
+      audio: TH08Game.audioMenuLabel(audio.mode()),
       service: 'Thử dừng service…', close: 'Đóng menu' };
     d.textContent = 'Menu\n\n' + MENU_ITEMS.map(function (k, i) { return (i === menu.at ? '▶ ' : '    ') + labels[k]; })
       .join('\n') + '\n\n▲▼ chọn · A / OK: chọn · B / Back: đóng';
@@ -412,8 +428,19 @@ var Module = typeof document === 'undefined' ? null : (function () {
       if (item === 'close') { closeMenu(); return; }
       if (item === 'stats') { showStats = !showStats; $('fps').hidden = !showStats; }
       if (item === 'service') menu.confirm = true;
+      if (item === 'audio') switchAudio();
     }
     drawMenu();
+  }
+  // Live A/B: the other path now, and next time (if the storage works). The label shows what
+  // plays: after a worklet failure it says SP, and OK tries the worklet again.
+  function switchAudio() {
+    var next = audio.mode() === 'worklet' ? 'sp' : 'worklet';
+    var kept = TH08Audio.writeChoice(storage, next);
+    if (!audioPrompt) banners.clear('audio');
+    audio.setMode(next);                          // the label follows through onModeChange
+    toast(next === 'sp' ? 'Âm thanh: đường cũ (SP)' : 'Âm thanh: AudioWorklet');
+    report('audio-choice', 'info', next, { kept: kept });
   }
   // The banner only ever comes from the next real music read failing.
   function shutdownService() {
@@ -505,14 +532,15 @@ var Module = typeof document === 'undefined' ? null : (function () {
   window.addEventListener('gamepadconnected', samplePad);
   window.addEventListener('gamepaddisconnected', function () { letGo(); samplePad(); });
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible') { startPadLoop(); samplePad(); return; }
+    if (document.visibilityState === 'visible') { startPadLoop(); samplePad(); audio.shown(); return; }
     letGo();
+    audio.hidden();
     if (tracker) tracker.flush();
   });
   window.addEventListener('pagehide', function () { if (tracker) tracker.flush(); });
 
   // For a desktop trial over DevTools (tools/cdp.mjs eval): what the launcher knows.
-  window.TH08Launcher = { phase: function () { return phase; }, stats: stats, held: input.held,
+  window.TH08Launcher = { phase: function () { return phase; }, stats: stats, held: input.held, audio: audio,
     saves: function () { return tracker ? tracker.view() : null; } };
   setTimeout(prepare, 0);
   startPadLoop();
@@ -524,6 +552,7 @@ var Module = typeof document === 'undefined' ? null : (function () {
     onAbort: function (what) {
       var afterStall = phase === 'stalled';
       phase = 'failed';
+      audio.runtimeFailed();                      // SDL's handler would call into the dead runtime
       if (menu) closeMenu();
       // Usually the title's Quit: the next key or pad event then aborts the dead runtime. The
       // reason stays visible, but it is no red error bar.
