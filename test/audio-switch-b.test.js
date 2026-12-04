@@ -93,7 +93,7 @@ test('a resume that fails keeps the context ours and the pump off; ready() tries
   await r.audio.shown();
   assert.deepEqual(r.log, [...PREFILL, 'resume'], 'no pump while the context is suspended');
   assert.equal(r.ctx.state, 'suspended');
-  assert.ok(r.reports.includes('audio-path warn resume failed: InvalidStateError'));
+  assert.ok(r.reports.includes('audio-resume warn resume failed: InvalidStateError'));
   r.log.length = 0;
   r.audio.ready();                                     // the launcher calls it every second
   await r.settle();

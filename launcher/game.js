@@ -71,7 +71,7 @@ var TH08Game = (function () {
 
   // One banner line, several sources: set(source, kind, text) / clear(source); render(top)
   // gets the most important one (PRIORITY order) or null. A source only clears its own.
-  var PRIORITY = ['fatal', 'saves', 'audio', 'audio-fallback', 'music', 'pad'];
+  var PRIORITY = ['fatal', 'saves', 'audio', 'music', 'audio-stuck', 'audio-fallback', 'pad'];
   function createBanners(render) {
     var shown = {};
     function update() {
@@ -118,7 +118,7 @@ var TH08Game = (function () {
   }
 
   // The audio banners: 'audio' is the "press OK" prompt, 'audio-fallback' the yellow bar after
-  // a worklet failure. Separate sources: ending the prompt never removes the fallback bar, and
+  // a worklet failure, 'audio-stuck' a context that did not run again after the page came back. Separate sources: ending the prompt never removes the fallback bar, and
   // the fallback reason has its own /report kind (audio-path's 10 s limit must not eat it).
   function audioNotices(banners, report) {
     var prompting = false;
@@ -141,7 +141,12 @@ var TH08Game = (function () {
         banners.set('audio-fallback', 'warn', fallbackText(reason));
         report('audio-fallback', 'warn', String(reason));
       },
-      chose: function () { banners.clear('audio-fallback'); }
+      chose: function () { banners.clear('audio-fallback'); },
+      // TH08Audio's onStuck: our resume() after the page came back timed out or failed.
+      stuck: function (on) {
+        if (on) banners.set('audio-stuck', 'warn', 'Âm thanh chưa chạy lại được — thoát rồi mở lại game.');
+        else banners.clear('audio-stuck');
+      }
     };
   }
 
@@ -193,6 +198,7 @@ var Module = typeof document === 'undefined' ? null : (function () {
     choice: TH08Audio.readChoice(storage),
     onFallback: function (reason) { notices.onFallback(reason, sdlRunning()); },
     onModeChange: function () { if (menu && !menu.confirm) drawMenu(); },   // the label names what plays
+    onStuck: function (on) { notices.stuck(on); },
     report: function (kind, level, message, data) { report(kind, level, message, data); }
   });
   function toast(text) {

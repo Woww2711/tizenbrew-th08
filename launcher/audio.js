@@ -113,7 +113,7 @@ var TH08Audio = (function () {
 
   // The switch between SDL's ScriptProcessor and the worklet, for one page. env: browserEnv()
   // or a fake; host: { sdl() → Module.SDL2, failed() → the runtime aborted, visible(),
-  // choice, onFallback(reason), onModeChange(mode), report(kind, level, message, data) }.
+  // choice, onFallback(reason), onModeChange(mode), onStuck(on), report(kind, level, message, data) }.
   // Every change runs in one queue, one at a time; `gen` grows with every change of plan, so
   // an attach that waited (addModule, SDL's channel count) and finds it changed does nothing.
   function create(env, host) {
@@ -130,7 +130,9 @@ var TH08Audio = (function () {
                                  // it stays ours until resume() succeeded
     var loaded = null;           // { ctx, promise }: addModule once per AudioContext
     var probed = null;           // { node, channels }: SDL's channel count, seen once per node
+    var stuck = false;           // host.onStuck(true) said: our resume() timed out or failed, still not running
     var onMode = host.onModeChange || function () {};
+    var onStuck = host.onStuck || function () {};
     var chL = new Float32Array(QUANTUM), chR = new Float32Array(QUANTUM);
     var st = newStats();
 
@@ -161,6 +163,15 @@ var TH08Audio = (function () {
       if (my === gen && active !== 'off') host.report('audio-path', level, message);
     }
     function setActive(m) { if (active !== m) { active = m; onMode(m); } }
+    function setStuck(on) { if (stuck !== on) { stuck = on; onStuck(on); } }
+    // The context we suspended runs again (our resume() or someone else's): not ours any more,
+    // a pending resume() of ours no longer counts, the stuck notice goes.
+    function released() {
+      if (!suspended || suspended.state !== 'running') return;
+      suspended = null;
+      pendResume = null;
+      setStuck(false);
+    }
     function enqueue(op) {
       queue = queue.then(op).then(null, function (e) { host.report('audio-error', 'error', msg(e)); });
       return queue;
@@ -200,7 +211,9 @@ var TH08Audio = (function () {
         probe = { node: node, ctx: ctx, handler: handler, look: look, cancel: function () { resolve(null); }, timer: env.setTimeout(function () {
           probe = null;
           if (node.onaudioprocess === look) node.onaudioprocess = handler;
-          reject(new Error('no ScriptProcessor callback within 2 s'));
+          var e = new Error('no ScriptProcessor callback within 2 s');
+          e.probeTimeout = true;
+          reject(e);
         }, 2000) };
       });
     }
@@ -210,6 +223,7 @@ var TH08Audio = (function () {
     function ready() {
       var sdlNow = parts();
       if (probe && (!sdlNow || sdlNow.node !== probe.node || sdlNow.ctx !== probe.ctx)) cancelProbe();   // SDL moved on
+      released();                                  // then the restart below starts the pump
       if (suspended && !resumeQueued && host.visible() && active !== 'off') {
         resumeQueued = true;
         shown().then(function () { resumeQueued = false; });
@@ -252,7 +266,11 @@ var TH08Audio = (function () {
         if (channels !== 2) { fallBack(null, 'SDL plays ' + channels + ' channel(s), the worklet path takes 2'); return; }
         switchOn(p);
       }, function (e) {
-        if (current()) fallBack(null, msg(e));     // SDL's ScriptProcessor never stopped
+        if (!current()) return;
+        // No callback because the context stopped during the probe: no fault of the worklet;
+        // the next ready() tries again once it runs.
+        if (e && e.probeTimeout && p.ctx.state !== 'running') return;
+        fallBack(null, msg(e));                    // SDL's ScriptProcessor never stopped
       });
     }
     function stopSilenceTimer(sdl) {
@@ -390,6 +408,7 @@ var TH08Audio = (function () {
         quietly(function () { node.disconnect(); });
       }
       setActive('off');
+      setStuck(false);
     }
 
     // Hidden: pump stopped; a running context is suspended (and remembered); once it is,
@@ -474,32 +493,46 @@ var TH08Audio = (function () {
         if (!host.visible() || active === 'off') return;
         var b = bridge;
         if (b && !fill(b)) b = null;
-        var ctx = suspended;
-        function go() {
-          if (b && bridge === b && host.visible() && b.ctx.state === 'running') startPump(b);
-          ready();
-        }
-        if (!ctx) { go(); return; }
-        if (pendResume && pendResume.ctx === ctx) return;   // the earlier resume() has not settled: ready() looks again
-        var tok = pendResume = { ctx: ctx }, my = gen, p = ctx.resume(), late = false;
-        p.then(function () {
-          if (pendResume !== tok) return;
-          pendResume = null;
-          if (suspended === ctx) suspended = null;
-          if (late) lateResumed(ctx);
-        }, function (e) {
-          if (pendResume !== tok) return;
-          pendResume = null;
-          lateReport(my, 'warn', 'resume failed: ' + msg(e));
-        });
-        return new Promise(function (resolve) {
-          var t = env.setTimeout(function () {
-            late = true;
-            lateReport(my, 'warn', 'resume timed out');
-            resolve();
-          }, RESUME_MS);
-          p.then(function () { env.clearTimeout(t); go(); resolve(); }, function () { env.clearTimeout(t); resolve(); });
-        });
+        if (active === 'off') return;              // the runtime aborted during the prefill
+        return resumeOurs(b);
+      });
+    }
+    // The one resume path (inside a queued op): resumes the context we suspended, then starts
+    // b's pump once it runs. A resume() that times out or fails, the context still not running,
+    // turns the stuck notice on; its reports have their own kind and count while that resume()
+    // is the current one (a later shown() or the 1 s tick does not drop them).
+    function resumeOurs(b) {
+      function go() {
+        if (b && bridge === b && host.visible() && b.ctx.state === 'running') startPump(b);
+        ready();
+      }
+      released();
+      var ctx = suspended;
+      if (!ctx) { go(); return; }
+      if (pendResume && pendResume.ctx === ctx) return;   // the earlier resume() has not settled: ready() looks again
+      var tok = pendResume = { ctx: ctx }, p = ctx.resume(), late = false;
+      function failed(message) {
+        if (pendResume !== tok || active === 'off') return;
+        host.report('audio-resume', 'warn', message);
+        if (ctx.state !== 'running') setStuck(true);
+      }
+      p.then(function () {
+        if (pendResume !== tok) return;
+        pendResume = null;
+        if (suspended === ctx) suspended = null;
+        setStuck(false);
+        if (late) lateResumed(ctx);
+      }, function (e) {
+        failed('resume failed: ' + msg(e));
+        if (pendResume === tok) pendResume = null;
+      });
+      return new Promise(function (resolve) {
+        var t = env.setTimeout(function () {
+          late = true;
+          failed('resume timed out');
+          resolve();
+        }, RESUME_MS);
+        p.then(function () { env.clearTimeout(t); go(); resolve(); }, function () { env.clearTimeout(t); resolve(); });
       });
     }
 
@@ -508,13 +541,21 @@ var TH08Audio = (function () {
       choice = m === 'sp' ? 'sp' : 'worklet';
       broken = null;
       bump();
-      return enqueue(function () {
+      var done = enqueue(function () {
         if (choice === 'sp' && bridge) {
           switchOff(bridge);
           host.report('audio-path', 'info', 'ScriptProcessor (menu)');
         }
         if (choice === 'worklet') return attach();
       });
+      // SDL's path plays nothing from a context still suspended by us: resume it, as its own op
+      // once the switch has left the queue.
+      if (choice === 'sp') {
+        enqueue(function () {
+          if (suspended && host.visible() && active !== 'off') return resumeOurs(null);
+        });
+      }
+      return done;
     }
 
     // The numbers of the worklet path for this period; { mode, broken } otherwise. reset ends

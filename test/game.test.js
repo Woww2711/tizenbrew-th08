@@ -170,3 +170,20 @@ test('after an abort (failed) the pad A reloads; other phases keep ignoring it',
   assert.equal(TH08Game.padAction('failed', false, info(['b']), true), null);
   assert.equal(TH08Game.padAction('starting', false, info(['a']), true), null);
 });
+
+test('after a worklet fallback a music failure shows above the bar; the stuck notice sits between them', () => {
+  const r = noticeRig();
+  r.notices.onFallback('processorerror');
+  r.banners.set('music', 'warn', 'music reads fail');
+  assert.equal(r.shown.top.source, 'music', 'a dead service is not hidden by the fallback bar');
+  r.banners.clear('music');
+  assert.equal(r.shown.top.source, 'audio-fallback', 'music came back: the fallback bar again');
+  r.notices.stuck(true);
+  assert.deepEqual(r.shown.top, { source: 'audio-stuck', kind: 'warn', text: 'Âm thanh chưa chạy lại được — thoát rồi mở lại game.' });
+  r.banners.set('music', 'warn', 'music reads fail');
+  assert.equal(r.shown.top.source, 'music');
+  r.banners.clear('music');
+  assert.equal(r.shown.top.source, 'audio-stuck');
+  r.notices.stuck(false);
+  assert.equal(r.shown.top.source, 'audio-fallback');
+});
